@@ -32,7 +32,9 @@ struct ConnectionsView: View {
             Text("Remo requires rclone").font(.title2).bold()
             Text(error.localizedDescription).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Try Again") { Task { await appModel.initialize() } }.buttonStyle(.borderedProminent)
+            Button("Try Again") { Task { await appModel.initialize() } }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut("r", modifiers: .command)
         }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -49,14 +51,18 @@ struct ConnectionsView: View {
                 Text("No remotes configured").font(.title3).bold()
                 Text("Run `rclone config` in Terminal to add a remote, then refresh.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                Button("Refresh") { Task { await reload() } }.buttonStyle(.borderedProminent)
+                Button("Refresh") { Task { await reload() } }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut("r", modifiers: .command)
             }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
         case .error(let msg):
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.circle").font(.largeTitle).foregroundStyle(.red)
                 Text("Failed to load remotes").font(.title3).bold()
                 Text(msg).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                Button("Retry") { Task { await reload() } }.buttonStyle(.borderedProminent)
+                Button("Retry") { Task { await reload() } }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut("r", modifiers: .command)
             }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loaded(let remotes):
             remoteList(remotes)
@@ -76,10 +82,13 @@ struct ConnectionsView: View {
         .alternatingRowBackgrounds()
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("Connect", action: connectSelected).disabled(selectedRemote == nil)
+                Button("Connect", action: connectSelected)
+                    .disabled(selectedRemote == nil)
+                    .keyboardShortcut(.defaultAction)
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await reload() } }
+                    .keyboardShortcut("r", modifiers: .command)
             }
         }
     }

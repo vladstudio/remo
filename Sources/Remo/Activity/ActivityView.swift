@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ActivityView: View {
     @Environment(\.transferManager) private var transferManager
+    @State private var selectedTransferIDs = Set<UUID>()
 
     var body: some View {
         Group {
@@ -9,9 +10,10 @@ struct ActivityView: View {
                 if tm.transfers.isEmpty {
                     emptyState
                 } else {
-                    List {
+                    List(selection: $selectedTransferIDs) {
                         ForEach(tm.transfers) { transfer in
                             TransferRowView(transfer: transfer)
+                                .tag(transfer.id)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     if transfer.state == .queued || transfer.state == .running {
                                         Button("Cancel", role: .destructive) { tm.cancel(id: transfer.id) }
@@ -29,14 +31,46 @@ struct ActivityView: View {
         .windowTitle("Activity")
         .toolbar {
             ToolbarItem {
+                Button("Cancel", systemImage: "xmark") { cancelSelection() }
+                    .disabled(!canCancelSelection)
+                    .keyboardShortcut(".", modifiers: .command)
+                    .help("Cancel selected transfers")
+            }
+            ToolbarItem {
+                Button("Remove", systemImage: "trash") { removeSelection() }
+                    .disabled(selectedTransferIDs.isEmpty)
+                    .keyboardShortcut(.delete, modifiers: .command)
+                    .help("Remove selected transfers")
+            }
+            ToolbarItem {
                 Button("Clear Completed", systemImage: "clear") { transferManager?.clearCompleted() }
                     .disabled(transferManager?.transfers.allSatisfy { t in
                         switch t.state { case .completed, .failed, .cancelled: false; default: true }
                     } ?? true)
+                    .keyboardShortcut(.delete, modifiers: [.command, .shift])
                     .help("Remove completed transfers from the list")
             }
         }
         .frame(minWidth: 400, minHeight: 300)
+    }
+
+    private var canCancelSelection: Bool {
+        transferManager?.transfers.contains {
+            selectedTransferIDs.contains($0.id) && ($0.state == .queued || $0.state == .running)
+        } ?? false
+    }
+
+    private func cancelSelection() {
+        guard let tm = transferManager else { return }
+        for transfer in tm.transfers where selectedTransferIDs.contains(transfer.id) && (transfer.state == .queued || transfer.state == .running) {
+            tm.cancel(id: transfer.id)
+        }
+    }
+
+    private func removeSelection() {
+        guard let tm = transferManager else { return }
+        selectedTransferIDs.forEach { tm.remove(id: $0) }
+        selectedTransferIDs.removeAll()
     }
 
     private var emptyState: some View {
@@ -60,88 +94,31 @@ private struct TransferRowView: View {
                 .foregroundStyle(transfer.direction == .upload ? .blue : .green)
                 .frame(width: 20)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(transfer.source)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1).truncationMode(.middle)
+            Text("\(transfer.source) → \(transfer.destination)")
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text("→ \(transfer.destination)")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-
-                ProgressInfo(transfer: transfer)
-            }
-
-            Spacer()
-
-            statusIcon
+            status
+                .fixedSize()
         }
-        .padding(.vertical, 4)
+        .font(.system(size: 13))
+        .padding(.vertical, 6)
     }
 
     @ViewBuilder
-    private var statusIcon: some View {
-        switch transfer.state {
-        case .queued: EmptyView()
-        case .running: EmptyView()
-        case .completed:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .failed:
-            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
-        case .cancelled:
-            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-        }
-    }
-}
-
-// MARK: - Progress
-
-private struct ProgressInfo: View {
-    let transfer: Transfer
-
-    var body: some View {
+    private var status: some View {
         switch transfer.state {
         case .queued:
-            Text("Queued").foregroundStyle(.tertiary)
+            Text("Queued").foregroundStyle(.secondary)
         case .running:
-            VStack(alignment: .leading, spacing: 2) {
-                if let fraction = progressFraction {
-                    ProgressView(value: fraction, total: 1.0)
-                        .progressViewStyle(.linear)
-                        .frame(maxWidth: 200)
-                }
-                HStack(spacing: 4) {
-                    if let bytes = transfer.bytesTransferred {
-                        Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
-                            .font(.system(size: 10)).foregroundStyle(.tertiary)
-                    }
-                    if let total = transfer.totalBytes {
-                        Text("/ \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))")
-                            .font(.system(size: 10)).foregroundStyle(.tertiary)
-                    }
-                    if let speed = transfer.speed {
-                        Text("• \(speed)").font(.system(size: 10)).foregroundStyle(.tertiary)
-                    }
-                    if let eta = transfer.eta {
-                        Text("• ETA \(eta)").font(.system(size: 10)).foregroundStyle(.tertiary)
-                    }
-                }
-            }
+            Text("Running").foregroundStyle(.tint)
         case .completed:
             Text("Completed").foregroundStyle(.green)
         case .failed(let error):
-            Text(error)
-                .foregroundStyle(.red)
-                .font(.system(size: 10))
-                .textSelection(.enabled)
-                .lineLimit(3)
+            Text("Failed").foregroundStyle(.red).help(error)
         case .cancelled:
-            Text("Cancelled").foregroundStyle(.tertiary)
+            Text("Cancelled").foregroundStyle(.secondary)
         }
-    }
-
-    private var progressFraction: Double? {
-        guard let bytes = transfer.bytesTransferred, let total = transfer.totalBytes, total > 0 else { return nil }
-        return min(Double(bytes) / Double(total), 1.0)
     }
 }

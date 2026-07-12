@@ -134,14 +134,9 @@ final class FilesBrowserModel {
     }
 
     /// Activated by double-click: navigate into a directory or download a file to Downloads.
-    func activate(_ row: FileTableRow, using manager: TransferManager) {
-        switch row {
-        case .up:
-            goUp()
-        case .item(let item):
-            if item.isDirectory { navigateInto(item) }
-            else { downloadItemToDownloads(item, using: manager) }
-        }
+    func activate(_ item: RemoteItem, using manager: TransferManager) {
+        if item.isDirectory { navigateInto(item) }
+        else { downloadItemToDownloads(item, using: manager) }
     }
 
     private func downloadItemToDownloads(_ item: RemoteItem, using manager: TransferManager) {

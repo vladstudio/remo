@@ -8,11 +8,22 @@ final class AppModel {
     }
     private(set) var rclone: RcloneState = .checking
     private(set) var transferManager: TransferManager?
+    private var fileWindowIDs = Set<UUID>()
 
     var rcloneClient: RcloneClient? { if case .ready(let c) = rclone { c } else { nil } }
     var rcloneClientExecutable: String? { rcloneClient?.executable.path }
 
     init() { Task { await initialize() } }
+
+    func registerFileWindow(_ id: UUID) {
+        fileWindowIDs.insert(id)
+    }
+
+    /// Returns true when this was the final file window.
+    func unregisterFileWindow(_ id: UUID) -> Bool {
+        guard fileWindowIDs.remove(id) != nil else { return false }
+        return fileWindowIDs.isEmpty
+    }
 
     func initialize() async {
         rclone = .checking

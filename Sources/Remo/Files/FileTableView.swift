@@ -2,13 +2,6 @@ import SwiftUI
 @preconcurrency import AppKit
 import UniformTypeIdentifiers
 
-// MARK: - Table row
-
-enum FileTableRow: Hashable {
-    case up
-    case item(RemoteItem)
-}
-
 /// Compact byte formatter: 123B, 123Kb, 1.23Mb, 123Mb, 1.23Gb
 private func fmtSize(_ bytes: Int64) -> String {
     let units = ["B", "Kb", "Mb", "Gb", "Tb"]
@@ -99,7 +92,7 @@ private final class FilesTable: NSTableView {
 
 struct FileTableView: NSViewRepresentable {
     @Bindable var model: FilesBrowserModel
-    let onActivate: (FileTableRow) -> Void
+    let onActivate: (RemoteItem) -> Void
     let onDelete: () -> Void
     let transferManager: TransferManager?
     let rcloneClient: RcloneClient?
@@ -115,8 +108,8 @@ struct FileTableView: NSViewRepresentable {
         scroll.drawsBackground = false
 
         let tv = FilesTable(onDelete: onDelete) { row in
-            guard let tableRow = context.coordinator.tableRow(at: row) else { return }
-            onActivate(tableRow)
+            guard let item = context.coordinator.item(at: row) else { return }
+            onActivate(item)
         }
         tv.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         tv.allowsMultipleSelection = true
@@ -174,10 +167,8 @@ struct FileTableView: NSViewRepresentable {
 
     private func selectedRowIndexes() -> IndexSet {
         var set = IndexSet()
-        for (i, item) in model.items.enumerated() {
-            if model.selectedItemIDs.contains(item.id) {
-                set.insert(model.isRoot ? i : i + 1)
-            }
+        for (i, item) in model.items.enumerated() where model.selectedItemIDs.contains(item.id) {
+            set.insert(i)
         }
         return set
     }
@@ -189,7 +180,7 @@ extension FileTableView {
     @MainActor
     final class Coordinator: NSObject {
         var model: FilesBrowserModel
-        let onActivate: (FileTableRow) -> Void
+        let onActivate: (RemoteItem) -> Void
         var isUpdatingSelection = false
         let rcloneClient: RcloneClient?
         let transferManager: TransferManager?
@@ -199,29 +190,21 @@ extension FileTableView {
             keyOptions: .weakMemory, valueOptions: .strongMemory
         )
 
-        init(model: FilesBrowserModel, client: RcloneClient?, manager: TransferManager?, onActivate: @escaping (FileTableRow) -> Void) {
+        init(model: FilesBrowserModel, client: RcloneClient?, manager: TransferManager?, onActivate: @escaping (RemoteItem) -> Void) {
             self.model = model
             self.rcloneClient = client
             self.transferManager = manager
             self.onActivate = onActivate
         }
 
-        func tableRow(at row: Int) -> FileTableRow? {
-            if model.isRoot {
-                guard row < model.items.count else { return nil }
-                return .item(model.items[row])
-            } else {
-                if row == 0 { return .up }
-                let idx = row - 1
-                guard idx < model.items.count else { return nil }
-                return .item(model.items[idx])
-            }
+        func item(at row: Int) -> RemoteItem? {
+            guard row >= 0, row < model.items.count else { return nil }
+            return model.items[row]
         }
 
         @objc func doubleClick(_ sender: NSTableView) {
-            let row = sender.clickedRow
-            guard row >= 0, let tr = tableRow(at: row) else { return }
-            onActivate(tr)
+            guard let item = item(at: sender.clickedRow) else { return }
+            onActivate(item)
         }
     }
 }
@@ -230,7 +213,7 @@ extension FileTableView {
 
 extension FileTableView.Coordinator {
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        guard case .item(let item) = tableRow(at: row) else { return nil }
+        guard let item = item(at: row) else { return nil }
         guard let client = rcloneClient else { return nil }
         let fileType = item.isDirectory ? UTType.folder.identifier : UTType.data.identifier
         let delegate = DragPromiseDelegate(
@@ -326,69 +309,51 @@ private final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate
 
 extension FileTableView.Coordinator: NSTableViewDataSource, NSTableViewDelegate {
     func numberOfRows(in tableView: NSTableView) -> Int {
-        model.isRoot ? model.items.count : model.items.count + 1
+        model.items.count
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let colId = tableColumn?.identifier.rawValue else { return nil }
-        guard let tr = tableRow(at: row) else { return nil }
+        guard let colId = tableColumn?.identifier.rawValue, let item = item(at: row) else { return nil }
 
-        switch tr {
-        case .up:
-            guard colId == "name" else { return nil }
-            let cell = makeNameCell(tableView, "UpCell")
-            cell.imageView?.image = NSImage(systemSymbolName: "arrow.up.doc", accessibilityDescription: "Parent folder")
-            cell.imageView?.contentTintColor = .secondaryLabelColor
-            cell.textField?.stringValue = ".."
-            cell.textField?.textColor = .secondaryLabelColor
+        switch colId {
+        case "name":
+            let cell = makeNameCell(tableView, "ItemCell")
+            let icon = item.isDirectory ? "folder.fill" : "doc.fill"
+            cell.imageView?.image = NSImage(systemSymbolName: icon, accessibilityDescription: item.isDirectory ? "Folder" : "File")
+            cell.imageView?.contentTintColor = item.isDirectory ? .systemBlue : .secondaryLabelColor
+            cell.textField?.stringValue = item.name
+            cell.textField?.textColor = .labelColor
             return cell
 
-        case .item(let item):
-            switch colId {
-            case "name":
-                let cell = makeNameCell(tableView, "ItemCell")
-                let icon = item.isDirectory ? "folder.fill" : "doc.fill"
-                cell.imageView?.image = NSImage(systemSymbolName: icon, accessibilityDescription: item.isDirectory ? "Folder" : "File")
-                cell.imageView?.contentTintColor = item.isDirectory ? .systemBlue : .secondaryLabelColor
-                cell.textField?.stringValue = item.name
-                cell.textField?.textColor = .labelColor
-                return cell
+        case "size":
+            guard !item.isDirectory, let size = item.size else { return nil }
+            let cell = makeFieldCell(tableView, "SizeCell")
+            cell.textField?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            cell.textField?.stringValue = fmtSize(size)
+            cell.textField?.textColor = .secondaryLabelColor
+            cell.textField?.alignment = .right
+            return cell
 
-            case "size":
-                guard !item.isDirectory, let size = item.size else { return nil }
-                let cell = makeFieldCell(tableView, "SizeCell")
-                cell.textField?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-                cell.textField?.stringValue = fmtSize(size)
-                cell.textField?.textColor = .secondaryLabelColor
-                cell.textField?.alignment = .right
-                return cell
+        case "date":
+            guard let date = item.modifiedAt else { return nil }
+            let cell = makeFieldCell(tableView, "DateCell", width: 142)
+            cell.textField?.font = .systemFont(ofSize: 12)
+            cell.textField?.stringValue = date.formatted(date: .abbreviated, time: .shortened)
+            cell.textField?.textColor = .tertiaryLabelColor
+            cell.textField?.alignment = .right
+            return cell
 
-            case "date":
-                guard let date = item.modifiedAt else { return nil }
-                let cell = makeFieldCell(tableView, "DateCell", width: 142)
-                cell.textField?.font = .systemFont(ofSize: 12)
-                cell.textField?.stringValue = date.formatted(date: .abbreviated, time: .shortened)
-                cell.textField?.textColor = .tertiaryLabelColor
-                cell.textField?.alignment = .right
-                return cell
-
-            default: return nil
-            }
+        default: return nil
         }
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        guard let tr = tableRow(at: row) else { return false }
-        return tr != .up
+        item(at: row) != nil
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !isUpdatingSelection else { return }
         guard let tv = notification.object as? NSTableView else { return }
-        var ids = Set<String>()
-        for row in tv.selectedRowIndexes {
-            if case .item(let item) = tableRow(at: row) { ids.insert(item.id) }
-        }
-        model.selectedItemIDs = ids
+        model.selectedItemIDs = Set(tv.selectedRowIndexes.compactMap { item(at: $0)?.id })
     }
 }

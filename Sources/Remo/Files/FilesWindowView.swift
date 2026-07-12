@@ -50,6 +50,8 @@ struct FilesWindowView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.transferManager) private var transferManager
     @State private var model: FilesBrowserModel?
+    @State private var windowID = UUID()
+    @State private var isWindowRegistered = false
 
     @State private var showNewFolder = false
     @State private var newFolderName = ""
@@ -81,6 +83,18 @@ struct FilesWindowView: View {
             model = m
             await m.reload()
         }
+        .onAppear {
+            guard !isWindowRegistered else { return }
+            isWindowRegistered = true
+            appModel.registerFileWindow(windowID)
+        }
+        .onDisappear {
+            guard isWindowRegistered else { return }
+            isWindowRegistered = false
+            if appModel.unregisterFileWindow(windowID) {
+                openWindow(id: "connections")
+            }
+        }
         .fileImporter(isPresented: $showUpload, allowedContentTypes: [.data, .folder],
                      allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result, let tm = transferManager else { return }
@@ -89,15 +103,20 @@ struct FilesWindowView: View {
         .alert("New Folder", isPresented: $showNewFolder) {
             TextField("Folder name", text: $newFolderName)
             Button("Cancel", role: .cancel) { newFolderName = "" }
+                .keyboardShortcut(.cancelAction)
             Button("Create") {
                 let name = newFolderName
                 newFolderName = ""
                 Task { await model?.createFolder(named: name) }
-            }.disabled(!RemotePath.validateName(newFolderName))
+            }
+            .disabled(!RemotePath.validateName(newFolderName))
+            .keyboardShortcut(.defaultAction)
         } message: { Text("Enter a name for the new folder.") }
         .alert("Delete", isPresented: $showDeleteConfirm) {
             Button("Cancel", role: .cancel) { }
+                .keyboardShortcut(.cancelAction)
             Button("Delete", role: .destructive) { Task { await model?.deleteSelection() } }
+                .keyboardShortcut(.defaultAction)
         } message: {
             let count = model?.selectedItems.count ?? 0
             Text(count == 1
@@ -105,7 +124,7 @@ struct FilesWindowView: View {
                  : "Delete \(count) items? Folders are removed recursively.")
         }
         .alert("Download Error", isPresented: $showDownloadError) {
-            Button("OK") { }
+            Button("OK") { }.keyboardShortcut(.defaultAction)
         } message: { Text(downloadErrorMessage) }
     }
 
@@ -115,13 +134,22 @@ struct FilesWindowView: View {
     private func toolbarItems(_ m: FilesBrowserModel) -> some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             HStack(spacing: 2) {
-                Button { m.goBack() } label: { Image(systemName: "chevron.left") }
-                    .disabled(!m.canGoBack).help("Back")
-                Button { m.goForward() } label: { Image(systemName: "chevron.right") }
-                    .disabled(!m.canGoForward).help("Forward")
-                Button { m.goUp() } label: { Image(systemName: "chevron.up") }
-                    .disabled(m.isRoot).help("Up")
+                Button { m.goBack() } label: { Label("Back", systemImage: "chevron.left") }
+                    .disabled(!m.canGoBack).keyboardShortcut("[", modifiers: .command).help("Back")
+                Button { m.goForward() } label: { Label("Forward", systemImage: "chevron.right") }
+                    .disabled(!m.canGoForward).keyboardShortcut("]", modifiers: .command).help("Forward")
+                Button { m.goUp() } label: { Label("Up", systemImage: "chevron.up") }
+                    .disabled(m.isRoot).keyboardShortcut(.upArrow, modifiers: .command).help("Up")
             }
+        }
+
+        ToolbarItem {
+            Button { Task { await m.reload() } } label: {
+                Label("Reload", systemImage: "arrow.clockwise")
+            }
+            .disabled(!m.canNavigate || m.isMutating)
+            .keyboardShortcut("r", modifiers: .command)
+            .help("Reload")
         }
 
         if m.isLoading {
@@ -133,6 +161,7 @@ struct FilesWindowView: View {
         if m.showCancel {
             ToolbarItem {
                 Button("Cancel", systemImage: "xmark.circle") { m.cancelLoading() }
+                    .keyboardShortcut(.cancelAction)
                     .help("Cancel navigation")
             }
         }
@@ -140,19 +169,28 @@ struct FilesWindowView: View {
         ToolbarItem {
             Button { showNewFolder = true } label: {
                 Label("New Folder", systemImage: "folder.badge.plus")
-            }.disabled(!m.canCreateFolder).help("Create new folder")
+            }
+            .disabled(!m.canCreateFolder)
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+            .help("Create new folder")
         }
 
         ToolbarItem {
             Button { showUpload = true } label: {
                 Label("Upload", systemImage: "square.and.arrow.up")
-            }.disabled(!m.canUpload).help("Upload files or folders")
+            }
+            .disabled(!m.canUpload)
+            .keyboardShortcut("u", modifiers: .command)
+            .help("Upload files or folders")
         }
 
         ToolbarItem {
             Button { downloadSelected(m) } label: {
                 Label("Download", systemImage: "square.and.arrow.down")
-            }.disabled(!m.canDownload).help("Download selected items")
+            }
+            .disabled(!m.canDownload)
+            .keyboardShortcut("d", modifiers: .command)
+            .help("Download selected items")
         }
 
         ToolbarItem {
@@ -164,8 +202,10 @@ struct FilesWindowView: View {
         ToolbarItem {
             Button { openWindow(id: "activity") } label: {
                 Label("Activity", systemImage: "tray.full")
+                    .foregroundStyle(.primary)
             }
             .badge(transferManager?.activeCount ?? 0)
+            .keyboardShortcut("a", modifiers: [.command, .shift])
             .help("Active transfers")
         }
     }
@@ -180,7 +220,8 @@ struct FilesWindowView: View {
                     Spacer()
                     Image(systemName: "exclamationmark.circle").font(.largeTitle).foregroundStyle(.red)
                     Text(error).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("Retry") { Task { await m.reload() } }.buttonStyle(.borderedProminent)
+                    Button("Retry") { Task { await m.reload() } }
+                        .buttonStyle(.borderedProminent)
                     Spacer()
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
