@@ -78,6 +78,7 @@ private final class FilesTable: NSTableView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard isEnabled else { return }
         switch event.keyCode {
         case 51, 117: // Delete / Forward Delete
             onDelete()
@@ -156,6 +157,8 @@ struct FileTableView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let tv = scroll.documentView as? NSTableView else { return }
         context.coordinator.model = model
+        tv.isEnabled = !model.isLoading
+        tv.alphaValue = model.isLoading ? 0.5 : 1
         tv.reloadData()
         let desired = selectedRowIndexes()
         if tv.selectedRowIndexes != desired {
@@ -203,7 +206,7 @@ extension FileTableView {
         }
 
         @objc func doubleClick(_ sender: NSTableView) {
-            guard let item = item(at: sender.clickedRow) else { return }
+            guard !model.isLoading, let item = item(at: sender.clickedRow) else { return }
             onActivate(item)
         }
     }
@@ -213,7 +216,7 @@ extension FileTableView {
 
 extension FileTableView.Coordinator {
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        guard let item = item(at: row) else { return nil }
+        guard !model.isLoading, let item = item(at: row) else { return nil }
         guard let client = rcloneClient else { return nil }
         let fileType = item.isDirectory ? UTType.folder.identifier : UTType.data.identifier
         let delegate = DragPromiseDelegate(

@@ -68,7 +68,7 @@ struct FilesWindowView: View {
                     statusBar(model)
                 }
                 .toolbar { toolbarItems(model) }
-                .windowTitle(model.currentPath.rcloneArgument)
+                .windowTitle(model.currentPath.components.last ?? remoteName)
             } else {
                 VStack(spacing: 12) {
                     ProgressView()
