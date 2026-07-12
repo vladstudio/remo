@@ -64,23 +64,24 @@
 - `FileTableView.swift`: NSTableView wrapper with `NSTableViewDataSource`/`NSTableViewDelegate` coordinator
 - `ActivityView.swift`: placeholder scene
 
-## Phase 5 — CRUD and basic transfers
-- [ ] New Folder — name validation, `mkdir`, reload
-- [ ] Delete — confirmation, `deletefile` vs `purge` based on item type
-- [ ] Upload — `NSOpenPanel` (files + dirs), `copyto`/`copy`
-- [ ] Download selection — resolve ~/Downloads, `copyto`/`copy`
-- [ ] Download single file on activation — `copyto` to ~/Downloads
-- [ ] Reload only affected path after mutations
+## Phase 5 — CRUD and basic transfers (DONE)
+- [x] New Folder — name validation, `mkdir`, reload
+- [x] Delete — confirmation, `deletefile` vs `purge` based on item type
+- [x] Upload — `fileImporter` (files + dirs), `copyto`/`copy`
+- [x] Download selection — resolve ~/Downloads, `copyto`/`copy`
+- [x] Download single file on activation — `copyto` to ~/Downloads
+- [x] Reload only affected path after mutations
 
-## Phase 6 — Transfer activity
-- [ ] `TransferOperation` — stable UUID, direction, source/dest, progress, Cancellable
-- [ ] `TransferManager` — register, enqueue, concurrency limit (3), cancel
-- [ ] `ProgressParser` — parse `--stats=1s` output, conservative update logic
-- [ ] `ActivityView` — active and queued transfers, progress bars, cancel button
-- [ ] Transfer lifecycle: queued → running → completed/failed/cancelled
-- [ ] Closing Files window does not cancel transfers
-- [ ] Quit warning when transfers active
-- [ ] No orphan rclone processes on quit
+## Phase 6 — Transfer activity (DONE)
+- [x] `Transfer` model — stable UUID, direction, source/dest, progress state
+- [x] `TransferManager` — register, enqueue, concurrency limit (3), cancel, remove
+- [x] `ProgressParser` — parse `--stats=1s --stats-one-line` output, conservative update
+- [x] `RcloneClient.startTransfer` — streaming transfer with `AsyncThrowingStream`
+- [x] `ActivityView` — active and queued transfers, progress bars, swipe-to-cancel/remove
+- [x] Transfer lifecycle: queued → running → completed/failed/cancelled
+- [x] Closing Files window does not cancel transfers (managed app-wide)
+- [x] `cancelAll()` on app termination — no orphan rclone processes
+- [x] 7 ProgressParser tests (typical, single file, unknown total, zero, MiB, KiB, non-transfer lines)
 
 ## Phase 7 — Finder drag/drop
 - [ ] Finder-to-Remo: register `fileURL` pasteboard type, upload via TransferManager

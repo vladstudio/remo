@@ -5,24 +5,26 @@ import Foundation
 struct ProgressParserTests {
 
     @Test func typicalProgress() {
-        let line = "Transferred:   	1.234 GiB / 2.456 GiB, 50%, 12.345 MiB/s, ETA 1m30s"
+        let line = "Transferred:   \t1.234 GiB / 2.456 GiB, 50%, 12.345 MiB/s, ETA 1m30s"
         let result = ProgressParser.parse(line)
         #expect(result != nil)
-        #expect(result?.bytesTransferred == 1_324_555_894)  // 1.234 * 1024^3
-        #expect(result?.totalBytes == 2_637_162_348)         // 2.456 * 1024^3
+        // 1.234 GiB = 1.234 * 1024^3 -> Int64(1.234 * 1_073_741_824) = 1_324_997_410
+        #expect(result?.bytesTransferred == Int64(1_324_997_410))
+        // 2.456 GiB -> Int64(2.456 * 1_073_741_824) = 2_637_109_919
+        #expect(result?.totalBytes == Int64(2_637_109_919))
         #expect(result?.speed == "12.345 MiB/s")
         #expect(result?.eta == "1m30s")
     }
 
     @Test func singleFile() {
-        let line = "Transferred:   	        1.234 GiB / 1.234 GiB, 100%, 12.345 MiB/s, ETA 0s"
+        let line = "Transferred:   \t        1.234 GiB / 1.234 GiB, 100%, 12.345 MiB/s, ETA 0s"
         let result = ProgressParser.parse(line)
         #expect(result != nil)
         #expect(result?.bytesTransferred == result?.totalBytes)
     }
 
     @Test func unknownTotal() {
-        let line = "Transferred:   	1.234 GiB / ?, ?, 12.345 MiB/s, ETA -"
+        let line = "Transferred:   \t1.234 GiB / ?, ?, 12.345 MiB/s, ETA -"
         let result = ProgressParser.parse(line)
         #expect(result != nil)
         #expect(result?.totalBytes == nil)
@@ -30,7 +32,7 @@ struct ProgressParserTests {
     }
 
     @Test func zeroProgress() {
-        let line = "Transferred:   	      0 B / 0 B, -, 0 B/s, ETA -"
+        let line = "Transferred:   \t      0 B / 0 B, -, 0 B/s, ETA -"
         let result = ProgressParser.parse(line)
         #expect(result != nil)
         #expect(result?.bytesTransferred == 0)
@@ -50,21 +52,25 @@ struct ProgressParserTests {
     }
 
     @Test func mebibytes() {
-        let line = "Transferred:   	500 MiB / 1.0 GiB, 49%, 5 MiB/s, ETA 1m42s"
+        let line = "Transferred:   \t500 MiB / 1.0 GiB, 49%, 5 MiB/s, ETA 1m42s"
         let result = ProgressParser.parse(line)
         #expect(result != nil)
-        #expect(result?.bytesTransferred == 500 * 1024 * 1024)
-        #expect(result?.totalBytes == 1_073_741_824)
+        let expectedTransfer: Int64 = 500 * 1024 * 1024
+        #expect(result?.bytesTransferred == expectedTransfer)
+        let expectedTotal: Int64 = 1_073_741_824
+        #expect(result?.totalBytes == expectedTotal)
         #expect(result?.speed == "5 MiB/s")
         #expect(result?.eta == "1m42s")
     }
 
     @Test func kibibytes() {
-        let line = "Transferred:   	128 KiB / 256 KiB, 50%, 64 KiB/s, ETA 2s"
+        let line = "Transferred:   \t128 KiB / 256 KiB, 50%, 64 KiB/s, ETA 2s"
         let result = ProgressParser.parse(line)
         #expect(result != nil)
-        #expect(result?.bytesTransferred == 128 * 1024)
-        #expect(result?.totalBytes == 256 * 1024)
+        let expectedTransfer: Int64 = 128 * 1024
+        #expect(result?.bytesTransferred == expectedTransfer)
+        let expectedTotal: Int64 = 256 * 1024
+        #expect(result?.totalBytes == expectedTotal)
         #expect(result?.speed == "64 KiB/s")
     }
 }
