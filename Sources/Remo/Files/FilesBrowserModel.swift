@@ -10,6 +10,12 @@ final class FilesBrowserModel {
     private(set) var error: String?
     private(set) var showCancel = false
     var selectedItemIDs = Set<String>()
+    var searchText = ""
+
+    var filteredItems: [RemoteItem] {
+        guard !searchText.isEmpty else { return items }
+        return items.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
+    }
 
     private var backStack: [RemotePath] = []
     private var forwardStack: [RemotePath] = []
@@ -140,7 +146,7 @@ final class FilesBrowserModel {
         else { downloadItemToDownloads(item, using: manager) }
     }
 
-    private func downloadItemToDownloads(_ item: RemoteItem, using manager: TransferManager) {
+    func downloadItemToDownloads(_ item: RemoteItem, using manager: TransferManager) {
         guard let downloads = try? FileManager.default.url(
             for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: false
         ) else {
@@ -148,6 +154,17 @@ final class FilesBrowserModel {
             return
         }
         manager.enqueueDownload(item: item, from: currentPath, to: downloads)
+    }
+
+    func rename(_ item: RemoteItem, to newName: String) async {
+        guard RemotePath.validateName(newName), newName != item.name else { return }
+        isMutating = true
+        defer { isMutating = false }
+        do {
+            try await client.rename(parent: currentPath, from: item.name, to: newName)
+            await reload()
+        } catch is CancellationError { return }
+        catch { self.error = error.localizedDescription }
     }
 
     func cancelLoading() {

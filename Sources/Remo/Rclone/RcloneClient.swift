@@ -121,6 +121,18 @@ actor RcloneClient {
         }
     }
 
+    func rename(parent: RemotePath, from oldName: String, to newName: String) async throws {
+        let source = parent.appending(oldName)
+        let dest = parent.appending(newName)
+        let out = try await RcloneExecutable.runProcess(
+            executable: executable,
+            args: ["moveto", source.rcloneArgument, dest.rcloneArgument]
+        )
+        guard out.status == 0 else {
+            throw RcloneError.nonZeroExit(command: "moveto", code: out.status, stderr: out.stderr)
+        }
+    }
+
     /// Starts a transfer with progress and stderr output reporting.
     func startTransfer(args: [String]) -> RcloneTransfer {
         let processRef = TransferProcess()

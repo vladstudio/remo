@@ -76,12 +76,10 @@ struct ConnectionsView: View {
                 Text(name)
             }
             .padding(.vertical, 2)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { connect(name) }
         }
         .alternatingRowBackgrounds()
-        .onTapGesture(count: 2) {
-            guard let name = selectedRemote else { return }
-            connect(name)
-        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Connect", action: connectSelected)

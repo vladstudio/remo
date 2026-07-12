@@ -56,10 +56,20 @@ private final class FilesTable: NSTableView {
 
     let onDelete: () -> Void
     let onActivate: (Int) -> Void
+    let onRename: (RemoteItem) -> Void
+    let onDownload: (RemoteItem) -> Void
+    let onOpenIn: (RemoteItem) -> Void
+    var itemAtRow: ((Int) -> RemoteItem?)?
 
-    init(onDelete: @escaping () -> Void, onActivate: @escaping (Int) -> Void) {
+    init(onDelete: @escaping () -> Void, onActivate: @escaping (Int) -> Void,
+         onRename: @escaping (RemoteItem) -> Void,
+         onDownload: @escaping (RemoteItem) -> Void,
+         onOpenIn: @escaping (RemoteItem) -> Void) {
         self.onDelete = onDelete
         self.onActivate = onActivate
+        self.onRename = onRename
+        self.onDownload = onDownload
+        self.onOpenIn = onOpenIn
         super.init(frame: .zero)
     }
 
@@ -89,12 +99,76 @@ private final class FilesTable: NSTableView {
             super.keyDown(with: event)
         }
     }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point)
+        guard row >= 0, let item = itemAtRow?(row) else { return nil }
+        selectRowIndexes([row], byExtendingSelection: false)
+
+        let menu = NSMenu()
+
+        if !item.isDirectory {
+            let appName = Self.defaultAppName(for: item.name) ?? "Default App"
+            let openItem = NSMenuItem(title: "Open in \(appName)", action: #selector(openInAction(_:)), keyEquivalent: "")
+            openItem.target = self
+            openItem.representedObject = item
+            menu.addItem(openItem)
+        }
+
+        let renameItem = NSMenuItem(title: "Rename", action: #selector(renameAction(_:)), keyEquivalent: "")
+        renameItem.target = self
+        renameItem.representedObject = item
+        menu.addItem(renameItem)
+
+        menu.addItem(.separator())
+
+        let downloadItem = NSMenuItem(title: "Download", action: #selector(downloadAction(_:)), keyEquivalent: "")
+        downloadItem.target = self
+        downloadItem.representedObject = item
+        menu.addItem(downloadItem)
+
+        let deleteItem = NSMenuItem(title: "Delete", action: #selector(deleteAction(_:)), keyEquivalent: "")
+        deleteItem.target = self
+        deleteItem.representedObject = item
+        menu.addItem(deleteItem)
+
+        return menu
+    }
+
+    @objc private func openInAction(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? RemoteItem else { return }
+        onOpenIn(item)
+    }
+
+    @objc private func renameAction(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? RemoteItem else { return }
+        onRename(item)
+    }
+
+    @objc private func downloadAction(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? RemoteItem else { return }
+        onDownload(item)
+    }
+
+    @objc private func deleteAction(_ sender: NSMenuItem) {
+        onDelete()
+    }
+
+    private static func defaultAppName(for filename: String) -> String? {
+        guard let utType = UTType(filenameExtension: (filename as NSString).pathExtension) else { return nil }
+        guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: utType) else { return nil }
+        return (try? appURL.resourceValues(forKeys: [.localizedNameKey]))?.localizedName
+    }
 }
 
 struct FileTableView: NSViewRepresentable {
     @Bindable var model: FilesBrowserModel
     let onActivate: (RemoteItem) -> Void
     let onDelete: () -> Void
+    let onRename: (RemoteItem) -> Void
+    let onDownload: (RemoteItem) -> Void
+    let onOpenIn: (RemoteItem) -> Void
     let transferManager: TransferManager?
     let rcloneClient: RcloneClient?
 
@@ -108,10 +182,10 @@ struct FileTableView: NSViewRepresentable {
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
 
-        let tv = FilesTable(onDelete: onDelete) { row in
+        let tv = FilesTable(onDelete: onDelete, onActivate: { row in
             guard let item = context.coordinator.item(at: row) else { return }
             onActivate(item)
-        }
+        }, onRename: onRename, onDownload: onDownload, onOpenIn: onOpenIn)
         tv.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         tv.allowsMultipleSelection = true
         tv.allowsColumnSelection = false
@@ -151,6 +225,7 @@ struct FileTableView: NSViewRepresentable {
         scroll.documentView = tv
         tv.dataSource = context.coordinator
         tv.delegate = context.coordinator
+        tv.itemAtRow = { [coordinator = context.coordinator] in coordinator.item(at: $0) }
         return scroll
     }
 
@@ -170,7 +245,7 @@ struct FileTableView: NSViewRepresentable {
 
     private func selectedRowIndexes() -> IndexSet {
         var set = IndexSet()
-        for (i, item) in model.items.enumerated() where model.selectedItemIDs.contains(item.id) {
+        for (i, item) in model.filteredItems.enumerated() where model.selectedItemIDs.contains(item.id) {
             set.insert(i)
         }
         return set
@@ -201,8 +276,8 @@ extension FileTableView {
         }
 
         func item(at row: Int) -> RemoteItem? {
-            guard row >= 0, row < model.items.count else { return nil }
-            return model.items[row]
+            guard row >= 0, row < model.filteredItems.count else { return nil }
+            return model.filteredItems[row]
         }
 
         @objc func doubleClick(_ sender: NSTableView) {
@@ -319,7 +394,7 @@ private final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate
 
 extension FileTableView.Coordinator: NSTableViewDataSource, NSTableViewDelegate {
     func numberOfRows(in tableView: NSTableView) -> Int {
-        model.items.count
+        model.filteredItems.count
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

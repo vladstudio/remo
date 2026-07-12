@@ -55,6 +55,9 @@ struct FilesWindowView: View {
 
     @State private var showNewFolder = false
     @State private var newFolderName = ""
+    @State private var showRename = false
+    @State private var renameItem: RemoteItem?
+    @State private var renameName = ""
     @State private var showUpload = false
     @State private var showDeleteConfirm = false
     @State private var showDownloadError = false
@@ -109,6 +112,18 @@ struct FilesWindowView: View {
                 },
                 onCancel: { newFolderName = "" }
             )
+        }
+        .sheet(isPresented: $showRename) {
+            if let item = renameItem {
+                RenameView(name: $renameName, itemName: item.name, onRename: { newName in
+                    Task { await model?.rename(item, to: newName) }
+                    renameName = ""
+                    renameItem = nil
+                }, onCancel: {
+                    renameName = ""
+                    renameItem = nil
+                })
+            }
         }
         .alert("Delete", isPresented: $showDeleteConfirm) {
             Button("Cancel", role: .cancel) { }
@@ -256,11 +271,37 @@ struct FilesWindowView: View {
                     .padding(8)
                     .background(.red.opacity(0.08))
                 }
+                if m.items.count > 4 || !m.searchText.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.tertiary).font(.caption)
+                        TextField("Filter…", text: Binding(get: { m.searchText }, set: { m.searchText = $0 }))
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12))
+                        if !m.searchText.isEmpty {
+                            Button { m.searchText = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                }
                 FileTableView(model: m, onActivate: { [weak tm = transferManager] row in
                     guard let tm else { return }
                     m.activate(row, using: tm)
                 }, onDelete: {
                     if m.canDelete { showDeleteConfirm = true }
+                }, onRename: { item in
+                    renameItem = item
+                    renameName = item.name
+                    showRename = true
+                }, onDownload: { [weak tm = transferManager] item in
+                    guard let tm else { return }
+                    if item.isDirectory { m.navigateInto(item) }
+                    else { m.downloadItemToDownloads(item, using: tm) }
+                }, onOpenIn: { [weak tm = transferManager, weak model = model] item in
+                    guard let tm, let model else { return }
+                    openInDefaultApp(item, from: model.currentPath, using: tm)
                 }, transferManager: transferManager, rcloneClient: appModel.rcloneClient)
             }
         }
@@ -276,6 +317,11 @@ struct FilesWindowView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
+            Text(m.searchText.isEmpty ? "\(m.items.count) item\(m.items.count == 1 ? "" : "s")" : "\(m.filteredItems.count) of \(m.items.count)")
+            if !m.selectedItemIDs.isEmpty {
+                Text(verbatim: "·")
+                Text("\(m.selectedItemIDs.count) selected")
+            }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -297,6 +343,72 @@ struct FilesWindowView: View {
         }
         guard let tm = transferManager else { return }
         m.downloadSelection(to: downloads, using: tm)
+    }
+
+    private func openInDefaultApp(_ item: RemoteItem, from path: RemotePath, using manager: TransferManager) {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("remo-open", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let dest = tempDir.appendingPathComponent(item.name)
+        // Remove stale copy if present
+        try? FileManager.default.removeItem(at: dest)
+
+        manager.enqueueDownload(item: item, from: path, to: tempDir)
+        // Poll until download completes, then open
+        Task {
+            for _ in 0..<100 {
+                try? await Task.sleep(for: .milliseconds(100))
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    NSWorkspace.shared.open(dest)
+                    return
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Rename Dialog
+
+private struct RenameView: View {
+    @Binding var name: String
+    let itemName: String
+    let onRename: (String) -> Void
+    let onCancel: () -> Void
+    @FocusState private var isFocused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Rename").font(.headline)
+            TextField("New name", text: $name)
+                .focused($isFocused)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 240)
+                .onAppear { isFocused = true }
+                .onSubmit {
+                    submit()
+                    dismiss()
+                }
+            HStack(spacing: 12) {
+                Button("Cancel") {
+                    onCancel()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("Rename") {
+                    submit()
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!RemotePath.validateName(name) || name == itemName)
+            }
+        }
+        .padding(20)
+        .frame(width: 300)
+    }
+
+    private func submit() {
+        guard RemotePath.validateName(name), name != itemName else { return }
+        onRename(name)
     }
 }
 
