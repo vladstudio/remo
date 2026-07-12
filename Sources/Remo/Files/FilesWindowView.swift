@@ -200,11 +200,22 @@ struct FilesWindowView: View {
         }
 
         ToolbarItem {
+            let activeCount = transferManager?.activeCount ?? 0
             Button { openWindow(id: "activity") } label: {
                 Label("Activity", systemImage: "tray.full")
                     .foregroundStyle(.primary)
+                    .overlay(alignment: .topTrailing) {
+                        if activeCount > 0 {
+                            Text("\(activeCount)")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
+                                .background(.red, in: Capsule())
+                                .offset(x: 5, y: -5)
+                        }
+                    }
             }
-            .badge(transferManager?.activeCount ?? 0)
             .keyboardShortcut("a", modifiers: [.command, .shift])
             .help("Active transfers")
         }
