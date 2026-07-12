@@ -1,5 +1,6 @@
 import SwiftUI
-import AppKit
+@preconcurrency import AppKit
+import UniformTypeIdentifiers
 
 // MARK: - Table row
 
@@ -13,9 +14,11 @@ enum FileTableRow: Hashable {
 struct FileTableView: NSViewRepresentable {
     @Bindable var model: FilesBrowserModel
     let onActivate: (FileTableRow) -> Void
+    let transferManager: TransferManager?
+    let rcloneClient: RcloneClient?
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(model: model, onActivate: onActivate)
+        Coordinator(model: model, client: rcloneClient, manager: transferManager, onActivate: onActivate)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -35,6 +38,8 @@ struct FileTableView: NSViewRepresentable {
         tv.backgroundColor = .clear
         tv.target = context.coordinator
         tv.doubleAction = #selector(Coordinator.doubleClick(_:))
+        tv.setDraggingSourceOperationMask(.copy, forLocal: false)
+        tv.registerForDraggedTypes([.fileURL, .init("NSFilenamesPboardType")])
 
         let nameCol = NSTableColumn(identifier: .init("name"))
         nameCol.title = "Name"
@@ -95,9 +100,13 @@ extension FileTableView {
         var model: FilesBrowserModel
         let onActivate: (FileTableRow) -> Void
         var isUpdatingSelection = false
+        let rcloneClient: RcloneClient?
+        let transferManager: TransferManager?
 
-        init(model: FilesBrowserModel, onActivate: @escaping (FileTableRow) -> Void) {
+        init(model: FilesBrowserModel, client: RcloneClient?, manager: TransferManager?, onActivate: @escaping (FileTableRow) -> Void) {
             self.model = model
+            self.rcloneClient = client
+            self.transferManager = manager
             self.onActivate = onActivate
         }
 
@@ -117,6 +126,93 @@ extension FileTableView {
             let row = sender.clickedRow
             guard row >= 0, let tr = tableRow(at: row) else { return }
             onActivate(tr)
+        }
+    }
+}
+
+// MARK: - Drag Source (Remo → Finder)
+
+extension FileTableView.Coordinator {
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard case .item(let item) = tableRow(at: row) else { return nil }
+        guard let client = rcloneClient else { return nil }
+        let fileType = item.isDirectory ? UTType.folder.identifier : UTType.data.identifier
+        let delegate = DragPromiseDelegate(
+            client: client, item: item, sourcePath: model.currentPath,
+            transferManager: transferManager
+        )
+        return NSFilePromiseProvider(fileType: fileType, delegate: delegate)
+    }
+}
+
+// MARK: - Drag Destination (Finder → Remo)
+
+extension FileTableView.Coordinator {
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+        guard model.error == nil, !model.isMutating, !model.isLoading else { return [] }
+        let pb = info.draggingPasteboard
+        guard pb.canReadObject(forClasses: [NSURL.self], options: nil) else { return [] }
+        tableView.setDropRow(-1, dropOperation: .on)
+        return .copy
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> Bool {
+        guard let manager = transferManager else { return false }
+        let pb = info.draggingPasteboard
+        guard let urls = pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL], !urls.isEmpty else { return false }
+        model.upload(urls: urls, using: manager)
+        return true
+    }
+}
+
+// MARK: - File Promise Delegate
+
+/// Fulfils a file promise when Finder drops a remote item onto a local directory.
+/// Uses the macOS 15+ async variant of the promise API.
+/// Registers with TransferManager so the Activity window shows the transfer.
+private final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
+    let client: RcloneClient
+    let item: RemoteItem
+    let sourcePath: RemotePath
+    weak var transferManager: TransferManager?
+
+    init(client: RcloneClient, item: RemoteItem, sourcePath: RemotePath, transferManager: TransferManager?) {
+        self.client = client
+        self.item = item
+        self.sourcePath = sourcePath
+        self.transferManager = transferManager
+    }
+
+    func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
+        item.name
+    }
+
+    nonisolated func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, writePromiseTo url: URL) async throws {
+        let remote = sourcePath.appending(item.name)
+        let args = [item.isDirectory ? "copy" : "copyto", remote.rcloneArgument, url.path]
+        // Register in Activity window
+        let id = await MainActor.run { [weak tm = transferManager] in
+            tm?.registerPromiseDownload(source: remote.rcloneArgument, destination: url.path)
+        }
+        do {
+            let stream = await client.startTransfer(args: args + ["--stats=1s", "--stats-one-line"])
+            for try await progress in stream {
+                guard let id else { continue }
+                await MainActor.run { [weak tm = transferManager] in
+                    tm?.updatePromiseProgress(
+                        id: id, bytesTransferred: progress.bytesTransferred,
+                        totalBytes: progress.totalBytes, speed: progress.speed, eta: progress.eta
+                    )
+                }
+            }
+            if let id { await MainActor.run { [weak tm = transferManager] in
+                tm?.completePromiseTransfer(id: id, error: nil)
+            }}
+        } catch {
+            if let id { await MainActor.run { [weak tm = transferManager] in
+                tm?.completePromiseTransfer(id: id, error: error)
+            }}
+            throw error
         }
     }
 }

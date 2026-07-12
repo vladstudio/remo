@@ -83,12 +83,13 @@
 - [x] `cancelAll()` on app termination — no orphan rclone processes
 - [x] 7 ProgressParser tests (typical, single file, unknown total, zero, MiB, KiB, non-transfer lines)
 
-## Phase 7 — Finder drag/drop
-- [ ] Finder-to-Remo: register `fileURL` pasteboard type, upload via TransferManager
-- [ ] Remo-to-Finder: `NSFilePromiseProvider` per selected item
-- [ ] Multi-item drag support
-- [ ] Failure reporting per transfer
-- [ ] Reload after upload drops
+## Phase 7 — Finder drag/drop (DONE)
+- [x] Finder-to-Remo: register `fileURL` pasteboard type, upload via TransferManager (acceptDrop + validateDrop)
+- [x] Remo-to-Finder: `NSFilePromiseProvider` per selected item (pasteboardWriterForRow + DragPromiseDelegate)
+- [x] Multi-item drag support (multiple selected rows → multiple NSFilePromiseProviders)
+- [x] Failure reporting per transfer (async throws variant propagates errors to Finder)
+- [x] Activity tracking for promise downloads (registerPromiseDownload + completePromiseTransfer)
+- [x] Reload after upload drops (model.upload calls reload)
 
 ## Phase 8 — Polish and release
 - [ ] Accessibility labels, tooltips, SF Symbols

@@ -113,7 +113,7 @@ struct FilesWindowView: View {
             FileTableView(model: m, onActivate: { [weak tm = transferManager] row in
                 guard let tm else { return }
                 m.activate(row, using: tm)
-            })
+            }, transferManager: transferManager, rcloneClient: appModel.rcloneClient)
         }
     }
 

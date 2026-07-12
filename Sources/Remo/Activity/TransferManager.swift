@@ -11,6 +11,7 @@ final class TransferManager {
     @ObservationIgnored private var taskByID: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var queue: [(id: UUID, args: [String])] = []
     @ObservationIgnored private var runningCount = 0
+    @ObservationIgnored private var promiseTasks: [UUID: Task<Void, Never>] = [:]
 
     var hasTransfers: Bool { !transfers.isEmpty }
     var activeCount: Int { transfers.filter { $0.state == .queued || $0.state == .running }.count }
@@ -54,6 +55,8 @@ final class TransferManager {
     func cancel(id: UUID) {
         taskByID[id]?.cancel()
         taskByID[id] = nil
+        promiseTasks[id]?.cancel()
+        promiseTasks[id] = nil
         queue.removeAll { $0.id == id }
         guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return }
         if transfers[idx].state == .queued || transfers[idx].state == .running {
@@ -64,13 +67,48 @@ final class TransferManager {
     func remove(id: UUID) {
         taskByID[id]?.cancel()
         taskByID[id] = nil
+        promiseTasks[id]?.cancel()
+        promiseTasks[id] = nil
         queue.removeAll { $0.id == id }
         transfers.removeAll { $0.id == id }
+    }
+
+    /// Register a promise download (Remo→Finder drag) for Activity tracking.
+    /// The caller is responsible for the actual download; call `completePromiseTransfer` when done.
+    func registerPromiseDownload(source: String, destination: String) -> UUID {
+        let id = UUID()
+        let t = Transfer(
+            id: id, direction: .download,
+            source: source, destination: destination,
+            startTime: Date()
+        )
+        transfers.append(t)
+        guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return id }
+        transfers[idx].state = .running
+        return id
+    }
+
+    /// Update progress for a promise transfer registered via `registerPromiseDownload`.
+    func updatePromiseProgress(id: UUID, bytesTransferred: Int64, totalBytes: Int64?, speed: String?, eta: String?) {
+        guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return }
+        transfers[idx].bytesTransferred = bytesTransferred
+        transfers[idx].totalBytes = totalBytes
+        transfers[idx].speed = speed
+        transfers[idx].eta = eta
+    }
+
+    /// Mark a promise transfer as completed or failed.
+    func completePromiseTransfer(id: UUID, error: (any Error)?) {
+        guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return }
+        promiseTasks[id] = nil
+        if let error { transfers[idx].state = .failed(error.localizedDescription) }
+        else { transfers[idx].state = .completed }
     }
 
     /// Cancel all running and queued transfers. Called on app termination.
     func cancelAll() {
         for (id, task) in taskByID { task.cancel(); taskByID[id] = nil }
+        for (id, task) in promiseTasks { task.cancel(); promiseTasks[id] = nil }
         queue.removeAll()
         for i in transfers.indices {
             if transfers[i].state == .queued || transfers[i].state == .running {
