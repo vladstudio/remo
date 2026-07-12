@@ -61,9 +61,12 @@ struct FilesWindowView: View {
     var body: some View {
         Group {
             if let model {
-                content(model)
-                    .toolbar { toolbarItems(model) }
-                    .windowTitle(model.currentPath.rcloneArgument)
+                VStack(spacing: 0) {
+                    content(model)
+                    statusBar(model)
+                }
+                .toolbar { toolbarItems(model) }
+                .windowTitle(model.currentPath.rcloneArgument)
             } else {
                 VStack(spacing: 12) {
                     ProgressView()
@@ -142,13 +145,13 @@ struct FilesWindowView: View {
 
         ToolbarItem {
             Button { showUpload = true } label: {
-                Label("Upload", systemImage: "square.and.arrow.down")
+                Label("Upload", systemImage: "square.and.arrow.up")
             }.disabled(!m.canUpload).help("Upload files or folders")
         }
 
         ToolbarItem {
             Button { downloadSelected(m) } label: {
-                Label("Download", systemImage: "square.and.arrow.up")
+                Label("Download", systemImage: "square.and.arrow.down")
             }.disabled(!m.canDownload).help("Download selected items")
         }
 
@@ -208,6 +211,24 @@ struct FilesWindowView: View {
                 }, transferManager: transferManager, rcloneClient: appModel.rcloneClient)
             }
         }
+    }
+
+    // MARK: - Status bar
+
+    private func statusBar(_ m: FilesBrowserModel) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder")
+            Text(m.currentPath.rcloneArgument)
+                .textSelection(.enabled)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.bar)
     }
 
     // MARK: - Helpers

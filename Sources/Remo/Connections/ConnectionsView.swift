@@ -68,10 +68,12 @@ struct ConnectionsView: View {
             HStack(spacing: 10) {
                 Image(systemName: "externaldrive.fill").foregroundStyle(.tint)
                 Text(name)
-            }.padding(.vertical, 2)
+            }
+            .contentShape(Rectangle())
+            .padding(.vertical, 2)
+            .onTapGesture(count: 2) { connect(name) }
         }
         .alternatingRowBackgrounds()
-        .onTapGesture(count: 2) { connectSelected() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Connect", action: connectSelected).disabled(selectedRemote == nil)
@@ -89,6 +91,10 @@ struct ConnectionsView: View {
 
     private func connectSelected() {
         guard let name = selectedRemote else { return }
+        connect(name)
+    }
+
+    private func connect(_ name: String) {
         openWindow(value: name)
         dismiss()
     }

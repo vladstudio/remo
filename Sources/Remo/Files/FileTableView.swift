@@ -58,6 +58,9 @@ private func fmtSize(_ bytes: Int64) -> String {
 // MARK: - NSViewRepresentable
 
 private final class FilesTable: NSTableView {
+    private static let hideDateBelow: CGFloat = 500
+    private static let hideSizeBelow: CGFloat = 340
+
     let onDelete: () -> Void
     let onActivate: (Int) -> Void
 
@@ -68,6 +71,18 @@ private final class FilesTable: NSTableView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        guard let clipView = enclosingScrollView?.contentView,
+              let sizeColumn = tableColumn(withIdentifier: .init("size")),
+              let dateColumn = tableColumn(withIdentifier: .init("date")) else { return }
+        let width = clipView.bounds.width
+        let hideSize = width < Self.hideSizeBelow
+        let hideDate = width < Self.hideDateBelow
+        if sizeColumn.isHidden != hideSize { sizeColumn.isHidden = hideSize }
+        if dateColumn.isHidden != hideDate { dateColumn.isHidden = hideDate }
+    }
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
@@ -103,7 +118,7 @@ struct FileTableView: NSViewRepresentable {
             guard let tableRow = context.coordinator.tableRow(at: row) else { return }
             onActivate(tableRow)
         }
-        tv.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        tv.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         tv.allowsMultipleSelection = true
         tv.allowsColumnSelection = false
         tv.headerView = nil
@@ -125,17 +140,18 @@ struct FileTableView: NSViewRepresentable {
 
         let sizeCol = NSTableColumn(identifier: .init("size"))
         sizeCol.title = "Size"
-        sizeCol.resizingMask = .autoresizingMask
-        sizeCol.width = 80
-        sizeCol.minWidth = 50
-        sizeCol.maxWidth = 120
+        sizeCol.resizingMask = []
+        sizeCol.width = 84
+        sizeCol.minWidth = 84
+        sizeCol.maxWidth = 84
         tv.addTableColumn(sizeCol)
 
         let dateCol = NSTableColumn(identifier: .init("date"))
         dateCol.title = "Modified"
-        dateCol.resizingMask = .autoresizingMask
-        dateCol.width = 150
-        dateCol.minWidth = 80
+        dateCol.resizingMask = []
+        dateCol.width = 160
+        dateCol.minWidth = 160
+        dateCol.maxWidth = 160
         tv.addTableColumn(dateCol)
 
         scroll.documentView = tv
@@ -353,6 +369,7 @@ extension FileTableView.Coordinator: NSTableViewDataSource, NSTableViewDelegate 
                 cell.textField?.font = .systemFont(ofSize: 12)
                 cell.textField?.stringValue = date.formatted(date: .abbreviated, time: .shortened)
                 cell.textField?.textColor = .tertiaryLabelColor
+                cell.textField?.alignment = .right
                 return cell
 
             default: return nil
