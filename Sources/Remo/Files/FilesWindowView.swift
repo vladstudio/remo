@@ -211,7 +211,7 @@ struct FilesWindowView: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 2)
-                                .background(.red, in: Capsule())
+                                .background(Color.accentColor, in: Capsule())
                                 .offset(x: 5, y: -5)
                         }
                     }

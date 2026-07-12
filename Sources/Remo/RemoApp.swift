@@ -41,7 +41,7 @@ struct RemoApp: App {
         .defaultSize(width: 800, height: 500)
         .windowResizability(.contentMinSize)
 
-        WindowGroup(id: "activity") {
+        Window("Activity", id: "activity") {
             ActivityView()
                 .environment(\.transferManager, appModel.transferManager)
         }

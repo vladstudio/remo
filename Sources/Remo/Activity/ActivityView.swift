@@ -117,7 +117,7 @@ private struct TransferOutputView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     Text(output.isEmpty ? "Waiting for rclone output…" : output)
-                        .font(.system(.body, design: .monospaced))
+                        .font(.system(size: 11, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                         .padding()
