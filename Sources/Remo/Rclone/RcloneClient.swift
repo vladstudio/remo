@@ -130,7 +130,7 @@ actor RcloneClient {
             Task {
                 let process = Process()
                 process.executableURL = executable
-                process.arguments = args + ["--stats=1s", "--stats-one-line"]
+                process.arguments = args + ["--stats=1s", "--stats-one-line", "--stats-log-level=NOTICE"]
                 process.standardOutput = FileHandle.nullDevice
                 let stderr = Pipe()
                 process.standardError = stderr

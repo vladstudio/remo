@@ -41,7 +41,7 @@ import Testing
 @Test func transferOutputIsStreamed() async throws {
     let script = URL(fileURLWithPath: NSTemporaryDirectory())
         .appendingPathComponent("remo-rclone-output-\(UUID().uuidString)")
-    try "#!/bin/sh\nprintf 'NOTICE: streamed output\\n' >&2\n".write(to: script, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\nprintf 'NOTICE: streamed output\\n' >&2\nprintf '%s\\n' \"$@\" >&2\n".write(to: script, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
     defer { try? FileManager.default.removeItem(at: script) }
 
@@ -52,4 +52,5 @@ import Testing
     _ = await progressConsumer.value
 
     #expect(output.contains("NOTICE: streamed output"))
+    #expect(output.contains("--stats-log-level=NOTICE"))
 }

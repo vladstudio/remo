@@ -134,6 +134,12 @@ struct FilesWindowView: View {
     private func toolbarItems(_ m: FilesBrowserModel) -> some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             HStack(spacing: 2) {
+                ProgressView()
+                    .scaleEffect(0.7)
+                    .controlSize(.small)
+                    .opacity(m.isLoading ? 1 : 0)
+                    .frame(width: 16, height: 16)
+                    .accessibilityHidden(!m.isLoading)
                 Button { m.goBack() } label: { Label("Back", systemImage: "chevron.left") }
                     .disabled(!m.canGoBack).keyboardShortcut("[", modifiers: .command).help("Back")
                 Button { m.goForward() } label: { Label("Forward", systemImage: "chevron.right") }
@@ -150,12 +156,6 @@ struct FilesWindowView: View {
             .disabled(!m.canNavigate || m.isMutating)
             .keyboardShortcut("r", modifiers: .command)
             .help("Reload")
-        }
-
-        if m.isLoading {
-            ToolbarItem {
-                ProgressView().scaleEffect(0.7).controlSize(.small)
-            }
         }
 
         if m.showCancel {
