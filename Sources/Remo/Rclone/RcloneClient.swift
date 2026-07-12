@@ -1,5 +1,10 @@
 import Foundation
 
+/// Thread-safe box for mutable string used across concurrent callbacks.
+private final class Residue: @unchecked Sendable {
+    var value = ""
+}
+
 actor RcloneClient {
     let executable: URL
     init(executable: URL) { self.executable = executable }
@@ -67,6 +72,61 @@ actor RcloneClient {
         )
         guard out.status == 0 else {
             throw RcloneError.nonZeroExit(command: command, code: out.status, stderr: out.stderr)
+        }
+    }
+
+    /// Start a transfer (copy/copyto) with progress reporting.
+    /// Returns an async stream of progress events. Stream finishes on success or throws on error.
+    func startTransfer(args: [String]) -> AsyncThrowingStream<TransferProgress, any Error> {
+        AsyncThrowingStream { continuation in
+            Task {
+                let process = Process()
+                process.executableURL = executable
+                process.arguments = args + ["--stats=1s", "--stats-one-line"]
+
+                let stderr = Pipe()
+                process.standardError = stderr
+                process.standardOutput = Pipe()
+
+                do { try process.run() }
+                catch { continuation.finish(throwing: RcloneError.launchFailed(underlying: error)); return }
+
+                continuation.onTermination = { @Sendable _ in
+                    if process.isRunning { process.terminate() }
+                }
+
+                let handle = stderr.fileHandleForReading
+                let residual = Residue()
+
+                handle.readabilityHandler = { fh in
+                    let data = fh.availableData
+                    guard !data.isEmpty else { return }
+                    guard let chunk = String(data: data, encoding: .utf8) else { return }
+                    residual.value += chunk
+                    let lines = residual.value.components(separatedBy: "\n")
+                    residual.value = lines.last ?? ""
+                    for line in lines.dropLast() where !line.isEmpty {
+                        if let progress = ProgressParser.parse(line) {
+                            continuation.yield(progress)
+                        }
+                    }
+                }
+
+                process.terminationHandler = { p in
+                    handle.readabilityHandler = nil
+                    if p.terminationStatus == 0 {
+                        continuation.finish()
+                    } else {
+                        let remaining = handle.availableData
+                        var tail = String(data: remaining, encoding: .utf8) ?? ""
+                        if !residual.value.isEmpty { tail = residual.value + "\n" + tail }
+                        let trimmed = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+                        continuation.finish(throwing: RcloneError.nonZeroExit(
+                            command: args.first ?? "transfer", code: p.terminationStatus, stderr: trimmed
+                        ))
+                    }
+                }
+            }
         }
     }
 }

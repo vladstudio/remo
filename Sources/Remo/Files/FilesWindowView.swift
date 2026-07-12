@@ -5,6 +5,7 @@ struct FilesWindowView: View {
     let remoteName: String
     @Environment(AppModel.self) private var appModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.transferManager) private var transferManager
     @State private var model: FilesBrowserModel?
 
     @State private var showNewFolder = false
@@ -86,8 +87,8 @@ struct FilesWindowView: View {
         .padding(.horizontal, 10).padding(.vertical, 6).background(.regularMaterial)
         .fileImporter(isPresented: $showUpload, allowedContentTypes: [.data, .folder],
                      allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            model?.upload(urls: urls)
+            guard case .success(let urls) = result, let tm = transferManager else { return }
+            model?.upload(urls: urls, using: tm)
         }
     }
 
@@ -109,7 +110,10 @@ struct FilesWindowView: View {
                 Text("This folder is empty").foregroundStyle(.secondary); Spacer()
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            FileTableView(model: m, onActivate: { m.activate($0) })
+            FileTableView(model: m, onActivate: { [weak tm = transferManager] row in
+                guard let tm else { return }
+                m.activate(row, using: tm)
+            })
         }
     }
 
@@ -121,6 +125,7 @@ struct FilesWindowView: View {
             showDownloadError = true
             return
         }
-        m.downloadSelection(to: downloads)
+        guard let tm = transferManager else { return }
+        m.downloadSelection(to: downloads, using: tm)
     }
 }

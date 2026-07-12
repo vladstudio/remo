@@ -94,56 +94,40 @@ final class FilesBrowserModel {
         await reload()
     }
 
-    func upload(urls: [URL]) {
-        Task {
-            isMutating = true
-            defer { isMutating = false }
-            for url in urls {
-                let dest = currentPath.appending(url.lastPathComponent)
-                do { try await client.copyToRemote(local: url, toRemote: dest) }
-                catch { self.error = error.localizedDescription; return }
-            }
-            await reload()
+    func upload(urls: [URL], using manager: TransferManager) {
+        guard !urls.isEmpty else { return }
+        for url in urls {
+            let dest = currentPath.appending(url.lastPathComponent)
+            manager.enqueueUpload(localURL: url, to: dest)
         }
+        Task { await reload() }
     }
 
-    func downloadSelection(to directory: URL) {
+    func downloadSelection(to directory: URL, using manager: TransferManager) {
         guard !selectedItems.isEmpty else { return }
         let sel = selectedItems
         selectedItemIDs.removeAll()
-        Task {
-            isMutating = true
-            defer { isMutating = false }
-            for item in sel {
-                let source = currentPath.appending(item.name)
-                do { try await client.copyToLocal(source: source, toLocal: directory, isDirectory: item.isDirectory) }
-                catch { self.error = error.localizedDescription; return }
-            }
+        for item in sel {
+            manager.enqueueDownload(item: item, from: currentPath, to: directory)
         }
     }
 
     /// Activated by double-click or Enter: navigate into directory, or download file to ~/Downloads.
-    func activate(_ row: FileTableRow) {
+    func activate(_ row: FileTableRow, using manager: TransferManager) {
         switch row {
         case .up: goUp()
         case .item(let item):
             if item.isDirectory { navigateInto(item) }
-            else { downloadItemToDownloads(item) }
+            else { downloadItemToDownloads(item, using: manager) }
         }
     }
 
-    private func downloadItemToDownloads(_ item: RemoteItem) {
+    private func downloadItemToDownloads(_ item: RemoteItem, using manager: TransferManager) {
         guard let downloads = try? FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else {
             error = "Cannot locate the Downloads folder"
             return
         }
-        let source = currentPath.appending(item.name)
-        Task {
-            isMutating = true
-            defer { isMutating = false }
-            do { try await client.copyToLocal(source: source, toLocal: downloads, isDirectory: false) }
-            catch { self.error = error.localizedDescription }
-        }
+        manager.enqueueDownload(item: item, from: currentPath, to: downloads)
     }
 
     // MARK: - Private
