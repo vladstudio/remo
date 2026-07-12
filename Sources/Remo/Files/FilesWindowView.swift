@@ -100,18 +100,16 @@ struct FilesWindowView: View {
             guard case .success(let urls) = result, let tm = transferManager else { return }
             model?.upload(urls: urls, using: tm)
         }
-        .alert("New Folder", isPresented: $showNewFolder) {
-            TextField("Folder name", text: $newFolderName)
-            Button("Cancel", role: .cancel) { newFolderName = "" }
-                .keyboardShortcut(.cancelAction)
-            Button("Create") {
-                let name = newFolderName
-                newFolderName = ""
-                Task { await model?.createFolder(named: name) }
-            }
-            .disabled(!RemotePath.validateName(newFolderName))
-            .keyboardShortcut(.defaultAction)
-        } message: { Text("Enter a name for the new folder.") }
+        .sheet(isPresented: $showNewFolder) {
+            NewFolderView(
+                name: $newFolderName,
+                onCreate: { name in
+                    Task { await model?.createFolder(named: name) }
+                    newFolderName = ""
+                },
+                onCancel: { newFolderName = "" }
+            )
+        }
         .alert("Delete", isPresented: $showDeleteConfirm) {
             Button("Cancel", role: .cancel) { }
                 .keyboardShortcut(.cancelAction)
@@ -152,6 +150,14 @@ struct FilesWindowView: View {
                 .accessibilityHidden(!m.isLoading)
         }
 
+        if m.showCancel {
+            ToolbarItem {
+                Button("Cancel", systemImage: "xmark.circle") { m.cancelLoading() }
+                    .keyboardShortcut(.cancelAction)
+                    .help("Cancel navigation")
+            }
+        }
+
         ToolbarItem {
             Button { Task { await m.reload() } } label: {
                 Label("Reload", systemImage: "arrow.clockwise")
@@ -159,14 +165,6 @@ struct FilesWindowView: View {
             .disabled(!m.canNavigate || m.isMutating)
             .keyboardShortcut("r", modifiers: .command)
             .help("Reload")
-        }
-
-        if m.showCancel {
-            ToolbarItem {
-                Button("Cancel", systemImage: "xmark.circle") { m.cancelLoading() }
-                    .keyboardShortcut(.cancelAction)
-                    .help("Cancel navigation")
-            }
         }
 
         ToolbarItem {
@@ -283,7 +281,10 @@ struct FilesWindowView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(.bar)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .top) {
+            Divider()
+        }
     }
 
     // MARK: - Helpers
@@ -296,5 +297,50 @@ struct FilesWindowView: View {
         }
         guard let tm = transferManager else { return }
         m.downloadSelection(to: downloads, using: tm)
+    }
+}
+
+// MARK: - New Folder Dialog
+
+private struct NewFolderView: View {
+    @Binding var name: String
+    let onCreate: (String) -> Void
+    let onCancel: () -> Void
+    @FocusState private var isFocused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("New Folder").font(.headline)
+            TextField("Folder name", text: $name)
+                .focused($isFocused)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 240)
+                .onAppear { isFocused = true }
+                .onSubmit {
+                    submit()
+                    dismiss()
+                }
+            HStack(spacing: 12) {
+                Button("Cancel") {
+                    onCancel()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("Create") {
+                    submit()
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!RemotePath.validateName(name))
+            }
+        }
+        .padding(20)
+        .frame(width: 300)
+    }
+
+    private func submit() {
+        guard RemotePath.validateName(name) else { return }
+        onCreate(name)
     }
 }

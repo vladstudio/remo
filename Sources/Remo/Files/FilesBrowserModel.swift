@@ -15,7 +15,7 @@ final class FilesBrowserModel {
     private var forwardStack: [RemotePath] = []
     private var generation = 0
     private var loadTask: Task<Void, Never>?
-    @ObservationIgnored private var cancelTimerTask: Task<Void, Never>?
+
     @ObservationIgnored private var uploadBatches: [UUID: (path: RemotePath, remaining: Int, succeeded: Bool)] = [:]
     nonisolated private let client: RcloneClient
 
@@ -154,8 +154,6 @@ final class FilesBrowserModel {
         generation += 1
         loadTask?.cancel()
         loadTask = nil
-        cancelTimerTask?.cancel()
-        cancelTimerTask = nil
         isLoading = false
         showCancel = false
         error = nil
@@ -178,16 +176,10 @@ final class FilesBrowserModel {
 
     private func startLoad() {
         loadTask?.cancel()
-        cancelTimerTask?.cancel()
-        showCancel = false
+        showCancel = true
         let request = nextLoadRequest()
         loadTask = Task { [weak self] in
             await self?.load(path: request.path, generation: request.generation)
-        }
-        cancelTimerTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled, self?.generation == request.generation, self?.isLoading == true else { return }
-            self?.showCancel = true
         }
     }
 
@@ -213,7 +205,5 @@ final class FilesBrowserModel {
         guard generation == requestGeneration else { return }
         isLoading = false
         showCancel = false
-        cancelTimerTask?.cancel()
-        cancelTimerTask = nil
     }
 }
