@@ -21,15 +21,32 @@
 ## Phase 3 — Connections and navigation (DONE)
 - [x] `ConnectionsModel` — `@Observable`, states: loading/loaded/empty/error, async `load(client:)`
 - [x] `ConnectionsView` — list remotes with selection + Connect toolbar button + Refresh; rclone-unavailable blocking state w/ Try Again; empty/error/loading views
-- [x] `AppModel` — `@Observable`, boot: `RcloneExecutable.find()` + `validate()` → create `RcloneClient`; `rcloneError`/`rcloneClient`/`isCheckingRclone` published
-- [x] `FilesBrowserModel` — `@Observable` per-window; `currentPath`, `items`, `isLoading`, `error`; `reload()`, `navigateInto(_:)`, `goUp()`, `goBack()`, `goForward()`
-- [x] Navigation: path updates immediately (sync), load is async; back/forward stacks managed + `canGoBack`/`canGoForward` flags
-- [x] Stale-result protection — `generation` counter, `loadCurrent()` checks `guard self.generation == gen` before applying
+- [x] `AppModel` — `@Observable`, boot: `RcloneExecutable.find()` + `validate()` → create `RcloneClient`; single `rclone: RcloneState` enum (checking/ready/unavailable)
+- [x] `FilesBrowserModel` — `@Observable` per-window; `currentPath`, `items`, `isLoading`, `error`; `reload()`, `navigateInto(_:)`, `goUp()`, `goBack()`, `goForward()`; computed `canGoBack`/`canGoForward`
+- [x] Navigation: path updates immediately (sync), load is async; back/forward stacks managed; `loadTask` stored + cancelled on re-navigation
+- [x] Stale-result protection — `generation` counter, `loadCurrent()` checks `guard generation == gen` before applying
 - [x] Folder-first, case-insensitive sorting (via `sortedForDisplay()` on `[RemoteItem]` from Phase 2)
 - [x] Up row as synthetic Button in List (not a RemoteItem, not selectable)
 - [x] No Up row at root (`model.isRoot` check)
 - [x] `FilesWindowView` — toolbar (Back/Forward/Up + path label + loading spinner), List with folder/file icons, size/date columns, empty state, error+retry state
 - [x] Scene setup — `WindowGroup` for Connections + `WindowGroup(for: String.self)` for value-driven Files windows
+
+## Post-Phase-3 code review fixes
+- [x] **#1 — `openedRemotes` set never shrinks**: REMOVED entirely. No guard — `openWindow(value:)` called directly. SwiftUI handles deduplication.
+- [x] **#3 — Fire-and-forget Task survival**: `loadTask` stored as property, cancelled by `startLoad()` before spawning new one.
+- [x] **#4 — `ISO8601DateFormatter` per-item**: Cached via `nonisolated(unsafe) private let` — configured once, reused across all decodes.
+- [x] **#5 — No cancellation for rapid navigation**: Each navigation calls `startLoad()` which cancels previous `loadTask` before spawning new one.
+- [x] **#6 — Three independent state sources (AppModel)**: Collapsed into single `RcloneState` enum: `.checking | .ready(RcloneClient) | .unavailable(RcloneError)`.
+- [x] **#7 — Model created inside `.task` with silent nil exit**: `.task(id: appModel.rcloneClientExecutable)` re-runs when client becomes available; also guards against re-creating model.
+- [x] **#8 — `shortProcess` as free function**: Moved to `RcloneExecutable.runProcess()` static method. `RcloneClient` calls `RcloneExecutable.runProcess(...)`.
+- [x] **#9 — `RcloneError.badJSON` stores raw `Data`**: Changed from `badJSON(Data, underlying: any Error)` to `badJSON(String)` — stores error message only.
+
+### Over-engineering cuts
+- `canGoBack`/`canGoForward` stored → **computed from stack** (removed `updateNavFlags()` + stored vars, saved ~10 lines)
+- `removingSuffix` extension → **inline check** (removed private extension, saved 3 lines)
+- Tightened formatting: merged single-expression bodies onto one line, removed redundant newlines/comments
+- `RcloneClient` streamlined: removed `MARK:` comments, merged short methods, inlined single-use helper
+- `AppModel.swift`: 26 lines down from ~50 (enum collapse eliminated 3 published vars + init boilerplate)
 
 ## Phase 4 — Native file browser
 - [ ] `FileTableView` — `NSViewRepresentable` wrapping `NSTableView`
