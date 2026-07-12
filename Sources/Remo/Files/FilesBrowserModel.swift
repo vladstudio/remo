@@ -8,22 +8,26 @@ final class FilesBrowserModel {
     private(set) var isLoading = false
     private(set) var isMutating = false
     private(set) var error: String?
+    private(set) var showCancel = false
     var selectedItemIDs = Set<String>()
 
     private var backStack: [RemotePath] = []
     private var forwardStack: [RemotePath] = []
     private var generation = 0
     private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var cancelTimerTask: Task<Void, Never>?
+    @ObservationIgnored private var uploadBatches: [UUID: (path: RemotePath, remaining: Int, succeeded: Bool)] = [:]
     nonisolated private let client: RcloneClient
 
-    var canGoBack: Bool { !backStack.isEmpty }
-    var canGoForward: Bool { !forwardStack.isEmpty }
+    var canNavigate: Bool { !isLoading }
+    var canGoBack: Bool { !isLoading && !backStack.isEmpty }
+    var canGoForward: Bool { !isLoading && !forwardStack.isEmpty }
     var isRoot: Bool { currentPath.components.isEmpty }
     var selectedItems: [RemoteItem] { items.filter { selectedItemIDs.contains($0.id) } }
     var canCreateFolder: Bool { !isLoading && !isMutating && error == nil }
     var canUpload: Bool { !isLoading && !isMutating && error == nil }
-    var canDelete: Bool { !selectedItemIDs.isEmpty && !isMutating }
-    var canDownload: Bool { !selectedItemIDs.isEmpty && !isMutating }
+    var canDelete: Bool { !isLoading && !selectedItemIDs.isEmpty && !isMutating && error == nil }
+    var canDownload: Bool { !isLoading && !selectedItemIDs.isEmpty && !isMutating && error == nil }
 
     init(remoteName: String, client: RcloneClient) {
         self.currentPath = RemotePath(remoteName: remoteName)
@@ -32,10 +36,13 @@ final class FilesBrowserModel {
 
     // MARK: - Navigation
 
-    func reload() async { selectedItemIDs.removeAll(); await loadCurrent() }
+    func reload() async {
+        let request = nextLoadRequest()
+        await load(path: request.path, generation: request.generation)
+    }
 
     func navigateInto(_ item: RemoteItem) {
-        guard item.isDirectory else { return }
+        guard canNavigate, item.isDirectory else { return }
         selectedItemIDs.removeAll()
         backStack.append(currentPath)
         currentPath = currentPath.appending(item.name)
@@ -44,7 +51,7 @@ final class FilesBrowserModel {
     }
 
     func goUp() {
-        guard let parent = currentPath.parent else { return }
+        guard canNavigate, let parent = currentPath.parent else { return }
         selectedItemIDs.removeAll()
         backStack.append(currentPath)
         currentPath = parent
@@ -53,15 +60,15 @@ final class FilesBrowserModel {
     }
 
     func goBack() {
-        guard let prev = backStack.popLast() else { return }
+        guard canNavigate, let previous = backStack.popLast() else { return }
         selectedItemIDs.removeAll()
         forwardStack.append(currentPath)
-        currentPath = prev
+        currentPath = previous
         startLoad()
     }
 
     func goForward() {
-        guard let next = forwardStack.popLast() else { return }
+        guard canNavigate, let next = forwardStack.popLast() else { return }
         selectedItemIDs.removeAll()
         backStack.append(currentPath)
         currentPath = next
@@ -78,44 +85,59 @@ final class FilesBrowserModel {
         do {
             try await client.createDirectory(at: target)
             await reload()
-        } catch { self.error = error.localizedDescription }
+        } catch is CancellationError {
+            return
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     func deleteSelection() async {
-        let sel = selectedItems
-        guard !sel.isEmpty else { return }
+        let selection = selectedItems
+        guard !selection.isEmpty else { return }
         selectedItemIDs.removeAll()
         isMutating = true
         defer { isMutating = false }
-        for item in sel {
-            do { try await client.delete(item, from: currentPath) }
-            catch { self.error = error.localizedDescription; return }
+        for item in selection {
+            do {
+                try await client.delete(item, from: currentPath)
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
         }
         await reload()
     }
 
     func upload(urls: [URL], using manager: TransferManager) {
         guard !urls.isEmpty else { return }
+        let batchID = UUID()
+        let path = currentPath
+        uploadBatches[batchID] = (path: path, remaining: urls.count, succeeded: false)
         for url in urls {
-            let dest = currentPath.appending(url.lastPathComponent)
-            manager.enqueueUpload(localURL: url, to: dest)
+            let destination = path.appending(url.lastPathComponent)
+            manager.enqueueUpload(localURL: url, to: destination) { [weak self] state in
+                self?.finishUpload(batchID: batchID, state: state)
+            }
         }
-        Task { await reload() }
     }
 
     func downloadSelection(to directory: URL, using manager: TransferManager) {
-        guard !selectedItems.isEmpty else { return }
-        let sel = selectedItems
+        let selection = selectedItems
+        guard !selection.isEmpty else { return }
         selectedItemIDs.removeAll()
-        for item in sel {
+        for item in selection {
             manager.enqueueDownload(item: item, from: currentPath, to: directory)
         }
     }
 
-    /// Activated by double-click or Enter: navigate into directory, or download file to ~/Downloads.
+    /// Activated by double-click: navigate into a directory or download a file to Downloads.
     func activate(_ row: FileTableRow, using manager: TransferManager) {
         switch row {
-        case .up: goUp()
+        case .up:
+            goUp()
         case .item(let item):
             if item.isDirectory { navigateInto(item) }
             else { downloadItemToDownloads(item, using: manager) }
@@ -123,31 +145,79 @@ final class FilesBrowserModel {
     }
 
     private func downloadItemToDownloads(_ item: RemoteItem, using manager: TransferManager) {
-        guard let downloads = try? FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else {
+        guard let downloads = try? FileManager.default.url(
+            for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: false
+        ) else {
             error = "Cannot locate the Downloads folder"
             return
         }
         manager.enqueueDownload(item: item, from: currentPath, to: downloads)
     }
 
+    func cancelLoading() {
+        generation += 1
+        loadTask?.cancel()
+        loadTask = nil
+        cancelTimerTask?.cancel()
+        cancelTimerTask = nil
+        isLoading = false
+        showCancel = false
+        error = nil
+    }
+
     // MARK: - Private
+
+    private func finishUpload(batchID: UUID, state: TransferState) {
+        guard var batch = uploadBatches[batchID] else { return }
+        batch.remaining -= 1
+        if state == .completed { batch.succeeded = true }
+        if batch.remaining > 0 {
+            uploadBatches[batchID] = batch
+            return
+        }
+        uploadBatches[batchID] = nil
+        guard batch.succeeded, currentPath == batch.path else { return }
+        Task { await reload() }
+    }
 
     private func startLoad() {
         loadTask?.cancel()
-        loadTask = Task { await loadCurrent() }
+        cancelTimerTask?.cancel()
+        showCancel = false
+        let request = nextLoadRequest()
+        loadTask = Task { [weak self] in
+            await self?.load(path: request.path, generation: request.generation)
+        }
+        cancelTimerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, self?.generation == request.generation, self?.isLoading == true else { return }
+            self?.showCancel = true
+        }
     }
 
-    private func loadCurrent() async {
-        isLoading = true; error = nil
-        let gen = generation + 1; generation = gen
+    private func nextLoadRequest() -> (path: RemotePath, generation: Int) {
+        generation += 1
+        return (currentPath, generation)
+    }
+
+    private func load(path: RemotePath, generation requestGeneration: Int) async {
+        isLoading = true
+        error = nil
         do {
-            let result = try await client.listDirectory(at: currentPath)
-            guard generation == gen else { return }
+            let result = try await client.listDirectory(at: path)
+            guard generation == requestGeneration else { return }
             items = result
-        } catch let e {
-            guard generation == gen else { return }
-            error = e.localizedDescription
+            selectedItemIDs.formIntersection(Set(result.map(\.id)))
+        } catch is CancellationError {
+            guard generation == requestGeneration else { return }
+        } catch {
+            guard generation == requestGeneration else { return }
+            self.error = error.localizedDescription
         }
+        guard generation == requestGeneration else { return }
         isLoading = false
+        showCancel = false
+        cancelTimerTask?.cancel()
+        cancelTimerTask = nil
     }
 }

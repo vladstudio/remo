@@ -5,6 +5,7 @@ struct ConnectionsView: View {
     @State private var model = ConnectionsModel()
     @State private var selectedRemote: String?
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
@@ -65,10 +66,12 @@ struct ConnectionsView: View {
     private func remoteList(_ remotes: [String]) -> some View {
         List(remotes, id: \.self, selection: $selectedRemote) { name in
             HStack(spacing: 10) {
-                Image(systemName: "externaldrive.fill").foregroundStyle(.tint); Text(name)
+                Image(systemName: "externaldrive.fill").foregroundStyle(.tint)
+                Text(name)
             }.padding(.vertical, 2)
         }
         .alternatingRowBackgrounds()
+        .onTapGesture(count: 2) { connectSelected() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Connect", action: connectSelected).disabled(selectedRemote == nil)
@@ -87,5 +90,6 @@ struct ConnectionsView: View {
     private func connectSelected() {
         guard let name = selectedRemote else { return }
         openWindow(value: name)
+        dismiss()
     }
 }

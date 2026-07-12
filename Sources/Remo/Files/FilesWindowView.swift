@@ -1,6 +1,49 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+// MARK: - Window title modifier
+
+extension View {
+    /// Sets the window title dynamically. Works reliably even when the `NSWindow`
+    /// hasn't been assigned yet at the time of the first title update.
+    func windowTitle(_ title: String) -> some View {
+        modifier(_WindowTitleModifier(title: title))
+    }
+}
+
+/// Captures the hosting `NSWindow` and keeps its `.title` in sync.
+struct _WindowTitleModifier: ViewModifier {
+    let title: String
+    @State private var window: NSWindow?
+
+    func body(content: Content) -> some View {
+        content
+            .background(WindowDetector(window: $window))
+            // Handles the race: onChange(of: title) may fire before window is set.
+            // When window finally arrives, this catches it.
+            .onChange(of: window) { _, w in w?.title = title }
+            // Handles subsequent navigation: path changes while window is known.
+            .onChange(of: title) { _, new in window?.title = new }
+    }
+}
+
+/// NSViewRepresentable that detects and exposes the enclosing `NSWindow`.
+struct WindowDetector: NSViewRepresentable {
+    @Binding var window: NSWindow?
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async { [weak v] in
+            if let w = v?.window { window = w }
+        }
+        return v
+    }
+
+    func updateNSView(_: NSView, context: Context) {}
+}
+
+// MARK: - Files window
+
 struct FilesWindowView: View {
     let remoteName: String
     @Environment(AppModel.self) private var appModel
@@ -18,17 +61,27 @@ struct FilesWindowView: View {
     var body: some View {
         Group {
             if let model {
-                VStack(spacing: 0) { toolbar(model); Divider(); content(model) }
+                content(model)
+                    .toolbar { toolbarItems(model) }
+                    .windowTitle(model.currentPath.rcloneArgument)
             } else {
                 VStack(spacing: 12) {
-                    ProgressView(); Text("Opening \(remoteName)…").foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ProgressView()
+                    Text("Opening \(remoteName)…").foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: appModel.rcloneClientExecutable) {
             guard let client = appModel.rcloneClient, model == nil else { return }
             let m = FilesBrowserModel(remoteName: remoteName, client: client)
-            model = m; await m.reload()
+            model = m
+            await m.reload()
+        }
+        .fileImporter(isPresented: $showUpload, allowedContentTypes: [.data, .folder],
+                     allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result, let tm = transferManager else { return }
+            model?.upload(urls: urls, using: tm)
         }
         .alert("New Folder", isPresented: $showNewFolder) {
             TextField("Folder name", text: $newFolderName)
@@ -53,42 +106,64 @@ struct FilesWindowView: View {
         } message: { Text(downloadErrorMessage) }
     }
 
-    // MARK: - Toolbar
+    // MARK: - Native toolbar
 
-    private func toolbar(_ m: FilesBrowserModel) -> some View {
-        HStack(spacing: 4) {
-            Button("Back", systemImage: "chevron.left") { m.goBack() }.disabled(!m.canGoBack).help("Back")
-            Button("Forward", systemImage: "chevron.right") { m.goForward() }.disabled(!m.canGoForward).help("Forward")
-
-            Divider().frame(height: 20)
-
-            Text(m.isRoot ? m.currentPath.remoteName : m.currentPath.components.last!)
-                .font(.subheadline).lineLimit(1).truncationMode(.middle)
-                .help(m.currentPath.rcloneArgument).frame(maxWidth: .infinity, alignment: .leading)
-
-            if m.isLoading { ProgressView().scaleEffect(0.7).controlSize(.small) }
-
-            Divider().frame(height: 20)
-
-            Button("New Folder", systemImage: "folder.badge.plus") { showNewFolder = true }
-                .disabled(!m.canCreateFolder).help("Create new folder")
-            Button("Upload", systemImage: "square.and.arrow.down") { showUpload = true }
-                .disabled(!m.canUpload).help("Upload files or folders")
-            Button("Download", systemImage: "square.and.arrow.up") { downloadSelected(m) }
-                .disabled(!m.canDownload).help("Download selected items")
-            Button("Delete", systemImage: "trash") { showDeleteConfirm = true }
-                .disabled(!m.canDelete).help("Delete selected items")
-
-            Divider().frame(height: 20)
-
-            Button("Activity", systemImage: "tray.full") { openWindow(id: "activity") }
-                .help("Active transfers")
+    @ToolbarContentBuilder
+    private func toolbarItems(_ m: FilesBrowserModel) -> some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            HStack(spacing: 2) {
+                Button { m.goBack() } label: { Image(systemName: "chevron.left") }
+                    .disabled(!m.canGoBack).help("Back")
+                Button { m.goForward() } label: { Image(systemName: "chevron.right") }
+                    .disabled(!m.canGoForward).help("Forward")
+                Button { m.goUp() } label: { Image(systemName: "chevron.up") }
+                    .disabled(m.isRoot).help("Up")
+            }
         }
-        .padding(.horizontal, 10).padding(.vertical, 6).background(.regularMaterial)
-        .fileImporter(isPresented: $showUpload, allowedContentTypes: [.data, .folder],
-                     allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result, let tm = transferManager else { return }
-            model?.upload(urls: urls, using: tm)
+
+        if m.isLoading {
+            ToolbarItem {
+                ProgressView().scaleEffect(0.7).controlSize(.small)
+            }
+        }
+
+        if m.showCancel {
+            ToolbarItem {
+                Button("Cancel", systemImage: "xmark.circle") { m.cancelLoading() }
+                    .help("Cancel navigation")
+            }
+        }
+
+        ToolbarItem {
+            Button { showNewFolder = true } label: {
+                Label("New Folder", systemImage: "folder.badge.plus")
+            }.disabled(!m.canCreateFolder).help("Create new folder")
+        }
+
+        ToolbarItem {
+            Button { showUpload = true } label: {
+                Label("Upload", systemImage: "square.and.arrow.down")
+            }.disabled(!m.canUpload).help("Upload files or folders")
+        }
+
+        ToolbarItem {
+            Button { downloadSelected(m) } label: {
+                Label("Download", systemImage: "square.and.arrow.up")
+            }.disabled(!m.canDownload).help("Download selected items")
+        }
+
+        ToolbarItem {
+            Button { showDeleteConfirm = true } label: {
+                Label("Delete", systemImage: "trash")
+            }.disabled(!m.canDelete).help("Delete selected items")
+        }
+
+        ToolbarItem {
+            Button { openWindow(id: "activity") } label: {
+                Label("Activity", systemImage: "tray.full")
+            }
+            .badge(transferManager?.activeCount ?? 0)
+            .help("Active transfers")
         }
     }
 
@@ -96,24 +171,42 @@ struct FilesWindowView: View {
 
     @ViewBuilder
     private func content(_ m: FilesBrowserModel) -> some View {
-        if let error = m.error {
-            VStack(spacing: 12) {
-                Spacer()
-                Image(systemName: "exclamationmark.circle").font(.largeTitle).foregroundStyle(.red)
-                Text(error).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button("Retry") { Task { await m.reload() } }.buttonStyle(.borderedProminent)
-                Spacer()
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if m.items.isEmpty, !m.isLoading {
-            VStack(spacing: 12) {
-                Spacer(); Image(systemName: "tray").font(.largeTitle).foregroundStyle(.secondary)
-                Text("This folder is empty").foregroundStyle(.secondary); Spacer()
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        if m.items.isEmpty, !m.isLoading {
+            if let error = m.error {
+                VStack(spacing: 12) {
+                    Spacer()
+                    Image(systemName: "exclamationmark.circle").font(.largeTitle).foregroundStyle(.red)
+                    Text(error).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("Retry") { Task { await m.reload() } }.buttonStyle(.borderedProminent)
+                    Spacer()
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 12) {
+                    Spacer()
+                    Image(systemName: "tray").font(.largeTitle).foregroundStyle(.secondary)
+                    Text("This folder is empty").foregroundStyle(.secondary)
+                    Spacer()
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         } else {
-            FileTableView(model: m, onActivate: { [weak tm = transferManager] row in
-                guard let tm else { return }
-                m.activate(row, using: tm)
-            }, transferManager: transferManager, rcloneClient: appModel.rcloneClient)
+            VStack(spacing: 0) {
+                if let error = m.error {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+                        Text(error).lineLimit(1).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Retry") { Task { await m.reload() } }
+                    }
+                    .padding(8)
+                    .background(.red.opacity(0.08))
+                }
+                FileTableView(model: m, onActivate: { [weak tm = transferManager] row in
+                    guard let tm else { return }
+                    m.activate(row, using: tm)
+                }, onDelete: {
+                    if m.canDelete { showDeleteConfirm = true }
+                }, transferManager: transferManager, rcloneClient: appModel.rcloneClient)
+            }
         }
     }
 

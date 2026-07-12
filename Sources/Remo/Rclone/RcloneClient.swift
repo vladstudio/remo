@@ -1,8 +1,61 @@
 import Foundation
 
-/// Thread-safe box for mutable string used across concurrent callbacks.
-private final class Residue: @unchecked Sendable {
-    var value = ""
+/// A live rclone transfer. `cancel` is safe to call from any executor.
+struct RcloneTransfer: Sendable {
+    let progress: AsyncThrowingStream<TransferProgress, any Error>
+    let cancel: @Sendable () -> Void
+}
+
+/// Synchronizes access to the child process across AppKit/Foundation callbacks.
+private final class TransferProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    func install(_ process: Process) {
+        lock.lock()
+        self.process = process
+        let shouldCancel = cancelled
+        lock.unlock()
+        if shouldCancel, process.isRunning { process.terminate() }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let process = process
+        lock.unlock()
+        if let process, process.isRunning { process.terminate() }
+    }
+}
+
+/// Serializes stderr parsing shared by readability and termination handlers.
+private final class StderrBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var residual = ""
+    private var errors = ""
+
+    func append(_ chunk: String) -> [String] {
+        lock.lock()
+        residual += chunk
+        let lines = residual.components(separatedBy: "\n")
+        residual = lines.last ?? ""
+        lock.unlock()
+        return Array(lines.dropLast())
+    }
+
+    func appendError(_ line: String) {
+        lock.lock()
+        errors += line + "\n"
+        lock.unlock()
+    }
+
+    func errorOutput(with tail: Data) -> String {
+        lock.lock()
+        let output = errors + residual + (String(data: tail, encoding: .utf8) ?? "")
+        lock.unlock()
+        return output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 actor RcloneClient {
@@ -53,65 +106,55 @@ actor RcloneClient {
         }
     }
 
-    /// Start a transfer (copy/copyto) with progress reporting.
-    /// Returns an async stream of progress events. Stream finishes on success or throws on error.
-    func startTransfer(args: [String]) -> AsyncThrowingStream<TransferProgress, any Error> {
-        AsyncThrowingStream { continuation in
+    /// Starts a transfer with progress reporting and an explicit cancellation handle.
+    func startTransfer(args: [String]) -> RcloneTransfer {
+        let processRef = TransferProcess()
+        let progress = AsyncThrowingStream<TransferProgress, any Error> { continuation in
+            continuation.onTermination = { @Sendable _ in processRef.cancel() }
             Task {
                 let process = Process()
                 process.executableURL = executable
                 process.arguments = args + ["--stats=1s", "--stats-one-line"]
-
+                process.standardOutput = FileHandle.nullDevice
                 let stderr = Pipe()
                 process.standardError = stderr
-                process.standardOutput = FileHandle.nullDevice
 
-                do { try process.run() }
-                catch { continuation.finish(throwing: RcloneError.launchFailed(underlying: error)); return }
-
-                continuation.onTermination = { @Sendable _ in
-                    if process.isRunning { process.terminate() }
+                do {
+                    try process.run()
+                } catch {
+                    continuation.finish(throwing: RcloneError.launchFailed(underlying: error))
+                    return
                 }
+                processRef.install(process)
 
                 let handle = stderr.fileHandleForReading
-                let residual = Residue()
-                let errorBuf = Residue()
-
-                handle.readabilityHandler = { fh in
-                    let data = fh.availableData
-                    guard !data.isEmpty else { return }
-                    guard let chunk = String(data: data, encoding: .utf8) else { return }
-                    residual.value += chunk
-                    let lines = residual.value.components(separatedBy: "\n")
-                    residual.value = lines.last ?? ""
-                    for line in lines.dropLast() where !line.isEmpty {
-                        if let progress = ProgressParser.parse(line) {
-                            continuation.yield(progress)
+                let buffer = StderrBuffer()
+                handle.readabilityHandler = { fileHandle in
+                    let data = fileHandle.availableData
+                    guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
+                    for line in buffer.append(chunk) where !line.isEmpty {
+                        if let update = ProgressParser.parse(line) {
+                            continuation.yield(update)
                         } else {
-                            errorBuf.value += line + "\n"
+                            buffer.appendError(line)
                         }
                     }
                 }
 
-                process.terminationHandler = { p in
+                process.terminationHandler = { terminated in
                     handle.readabilityHandler = nil
-                    if p.terminationStatus == 0 {
+                    if terminated.terminationStatus == 0 {
                         continuation.finish()
                     } else {
-                        let remaining = handle.availableData
-                        var tail = String(data: remaining, encoding: .utf8) ?? ""
-                        if !residual.value.isEmpty { tail = residual.value + "\n" + tail }
-                        // Prepend accumulated non-progress stderr lines
-                        if !errorBuf.value.isEmpty {
-                            tail = errorBuf.value + tail
-                        }
-                        let trimmed = tail.trimmingCharacters(in: .whitespacesAndNewlines)
                         continuation.finish(throwing: RcloneError.nonZeroExit(
-                            command: args.first ?? "transfer", code: p.terminationStatus, stderr: trimmed
+                            command: args.first ?? "transfer",
+                            code: terminated.terminationStatus,
+                            stderr: buffer.errorOutput(with: handle.availableData)
                         ))
                     }
                 }
             }
         }
+        return RcloneTransfer(progress: progress, cancel: processRef.cancel)
     }
 }

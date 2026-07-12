@@ -26,6 +26,16 @@ struct ActivityView: View {
                 emptyState
             }
         }
+        .windowTitle("Activity")
+        .toolbar {
+            ToolbarItem {
+                Button("Clear Completed", systemImage: "clear") { transferManager?.clearCompleted() }
+                    .disabled(transferManager?.transfers.allSatisfy { t in
+                        switch t.state { case .completed, .failed, .cancelled: false; default: true }
+                    } ?? true)
+                    .help("Remove completed transfers from the list")
+            }
+        }
         .frame(minWidth: 400, minHeight: 300)
     }
 
@@ -120,7 +130,11 @@ private struct ProgressInfo: View {
         case .completed:
             Text("Completed").foregroundStyle(.green)
         case .failed(let error):
-            Text(error).foregroundStyle(.red).lineLimit(1)
+            Text(error)
+                .foregroundStyle(.red)
+                .font(.system(size: 10))
+                .textSelection(.enabled)
+                .lineLimit(3)
         case .cancelled:
             Text("Cancelled").foregroundStyle(.tertiary)
         }

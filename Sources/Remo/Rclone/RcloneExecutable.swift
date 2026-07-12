@@ -33,7 +33,7 @@ enum RcloneExecutable: Sendable {
         p.standardOutput = out; p.standardError = err
         do { try p.run() } catch { throw RcloneError.launchFailed(underlying: error) }
 
-        return await withTaskCancellationHandler {
+        return try await withTaskCancellationHandler {
             // Drain pipes on background threads to prevent backpressure deadlock.
             // readToEndOfFile blocks until the write end is closed (process exits).
             async let stdoutData = readToEnd(of: out)
@@ -43,6 +43,7 @@ enum RcloneExecutable: Sendable {
                 p.terminationHandler = { _ in c.resume() }
             }
 
+            if Task.isCancelled { throw CancellationError() }
             return ProcessOutput(
                 status: p.terminationStatus,
                 stdout: String(data: await stdoutData, encoding: .utf8) ?? "",

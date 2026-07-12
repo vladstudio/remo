@@ -12,18 +12,15 @@ struct RemoteItem: Identifiable, Hashable, Sendable {
 
 // MARK: - lsjson decoding
 
-nonisolated(unsafe) private let isoFormatter: ISO8601DateFormatter = {
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return f
-}()
+private func parseISO8601Date(_ value: String) -> Date? {
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = fractional.date(from: value) { return date }
 
-/// Fallback for timestamps without fractional seconds (e.g. `2024-01-01T00:00:00Z`).
-nonisolated(unsafe) private let fallbackFormatter: ISO8601DateFormatter = {
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime]
-    return f
-}()
+    let wholeSeconds = ISO8601DateFormatter()
+    wholeSeconds.formatOptions = [.withInternetDateTime]
+    return wholeSeconds.date(from: value)
+}
 
 extension RemoteItem: Decodable {
     enum CodingKeys: String, CodingKey {
@@ -44,7 +41,7 @@ extension RemoteItem: Decodable {
         size = rawSize >= 0 ? rawSize : nil
 
         if let raw = try? container.decode(String.self, forKey: .modTime), !raw.isEmpty {
-            modifiedAt = isoFormatter.date(from: raw) ?? fallbackFormatter.date(from: raw)
+            modifiedAt = parseISO8601Date(raw)
         } else {
             modifiedAt = nil
         }
