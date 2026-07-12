@@ -102,6 +102,11 @@ extension FileTableView {
         var isUpdatingSelection = false
         let rcloneClient: RcloneClient?
         let transferManager: TransferManager?
+        /// Retains active DragPromiseDelegates while their NSFilePromiseProvider is alive.
+        /// Uses weak-to-strong map table so entries auto-remove when the provider is deallocated.
+        private let promiseDelegates = NSMapTable<NSFilePromiseProvider, DragPromiseDelegate>(
+            keyOptions: .weakMemory, valueOptions: .strongMemory
+        )
 
         init(model: FilesBrowserModel, client: RcloneClient?, manager: TransferManager?, onActivate: @escaping (FileTableRow) -> Void) {
             self.model = model
@@ -141,7 +146,9 @@ extension FileTableView.Coordinator {
             client: client, item: item, sourcePath: model.currentPath,
             transferManager: transferManager
         )
-        return NSFilePromiseProvider(fileType: fileType, delegate: delegate)
+        let provider = NSFilePromiseProvider(fileType: fileType, delegate: delegate)
+        promiseDelegates.setObject(delegate, forKey: provider)
+        return provider
     }
 }
 
@@ -197,6 +204,10 @@ private final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate
         do {
             let stream = await client.startTransfer(args: args + ["--stats=1s", "--stats-one-line"])
             for try await progress in stream {
+                // Check for user-initiated cancellation on each progress tick
+                if let id, await MainActor.run(resultType: Bool.self, body: { [weak tm = transferManager] in tm?.isCancelledTransfer(id: id) ?? false }) {
+                    throw CancellationError()
+                }
                 guard let id else { continue }
                 await MainActor.run { [weak tm = transferManager] in
                     tm?.updatePromiseProgress(

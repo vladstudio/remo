@@ -12,6 +12,7 @@ final class TransferManager {
     @ObservationIgnored private var queue: [(id: UUID, args: [String])] = []
     @ObservationIgnored private var runningCount = 0
     @ObservationIgnored private var promiseTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var cancelledTransferIDs: Set<UUID> = []
 
     var hasTransfers: Bool { !transfers.isEmpty }
     var activeCount: Int { transfers.filter { $0.state == .queued || $0.state == .running }.count }
@@ -39,16 +40,19 @@ final class TransferManager {
 
     func enqueueDownload(item: RemoteItem, from parent: RemotePath, to directory: URL) {
         let id = UUID()
-        let command = item.isDirectory ? "copy" : "copyto"
         let source = parent.appending(item.name)
+        // For files: copyto needs the full file path as destination.
+        // For directories: copy into a named subfolder so the original folder name is preserved.
+        let destURL = directory.appendingPathComponent(item.name)
+        let command = item.isDirectory ? "copy" : "copyto"
         let t = Transfer(
             id: id, direction: .download,
             source: source.rcloneArgument,
-            destination: directory.lastPathComponent,
+            destination: destURL.lastPathComponent,
             startTime: Date()
         )
         transfers.append(t)
-        let args = [command, source.rcloneArgument, directory.path]
+        let args = [command, source.rcloneArgument, destURL.path]
         tryStart(id: id, args: args)
     }
 
@@ -57,6 +61,7 @@ final class TransferManager {
         taskByID[id] = nil
         promiseTasks[id]?.cancel()
         promiseTasks[id] = nil
+        cancelledTransferIDs.insert(id)
         queue.removeAll { $0.id == id }
         guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return }
         if transfers[idx].state == .queued || transfers[idx].state == .running {
@@ -69,6 +74,7 @@ final class TransferManager {
         taskByID[id] = nil
         promiseTasks[id]?.cancel()
         promiseTasks[id] = nil
+        cancelledTransferIDs.remove(id)
         queue.removeAll { $0.id == id }
         transfers.removeAll { $0.id == id }
     }
@@ -101,6 +107,7 @@ final class TransferManager {
     func completePromiseTransfer(id: UUID, error: (any Error)?) {
         guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return }
         promiseTasks[id] = nil
+        cancelledTransferIDs.remove(id)
         if let error { transfers[idx].state = .failed(error.localizedDescription) }
         else { transfers[idx].state = .completed }
     }
@@ -109,6 +116,7 @@ final class TransferManager {
     func cancelAll() {
         for (id, task) in taskByID { task.cancel(); taskByID[id] = nil }
         for (id, task) in promiseTasks { task.cancel(); promiseTasks[id] = nil }
+        cancelledTransferIDs.formUnion(transfers.map(\.id))
         queue.removeAll()
         for i in transfers.indices {
             if transfers[i].state == .queued || transfers[i].state == .running {
@@ -134,36 +142,23 @@ final class TransferManager {
 
         let t = Task { [weak self] in
             guard let self else { return }
+            var resultState: TransferState = .completed
             let stream = await self.client.startTransfer(args: args)
             do {
                 for try await progress in stream {
                     await MainActor.run { self.updateTransfer(id: id, with: progress) }
                 }
-                await MainActor.run {
-                    guard let idx = self.transfers.firstIndex(where: { $0.id == id }) else { return }
-                    self.transfers[idx].state = .completed
-                    self.runningCount -= 1
-                    self.taskByID[id] = nil
-                    self.drainQueue()
-                }
             } catch {
-                guard !Task.isCancelled else {
-                    await MainActor.run {
-                        guard let idx = self.transfers.firstIndex(where: { $0.id == id }) else { return }
-                        self.transfers[idx].state = .cancelled
-                        self.runningCount -= 1
-                        self.taskByID[id] = nil
-                        self.drainQueue()
-                    }
-                    return
+                resultState = Task.isCancelled ? .cancelled : .failed(error.localizedDescription)
+            }
+            // Always clean up, even if the transfer was removed while running.
+            await MainActor.run {
+                if let idx = self.transfers.firstIndex(where: { $0.id == id }) {
+                    self.transfers[idx].state = resultState
                 }
-                await MainActor.run {
-                    guard let idx = self.transfers.firstIndex(where: { $0.id == id }) else { return }
-                    self.transfers[idx].state = .failed(error.localizedDescription)
-                    self.runningCount -= 1
-                    self.taskByID[id] = nil
-                    self.drainQueue()
-                }
+                self.runningCount -= 1
+                self.taskByID[id] = nil
+                self.drainQueue()
             }
         }
         taskByID[id] = t
@@ -174,6 +169,11 @@ final class TransferManager {
             let next = queue.removeFirst()
             doStart(id: next.id, args: next.args)
         }
+    }
+
+    /// Check if a promise transfer has been cancelled via the UI.
+    func isCancelledTransfer(id: UUID) -> Bool {
+        cancelledTransferIDs.contains(id)
     }
 
     private func updateTransfer(id: UUID, with progress: TransferProgress) {

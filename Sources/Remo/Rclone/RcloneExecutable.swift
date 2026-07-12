@@ -24,18 +24,44 @@ enum RcloneExecutable: Sendable {
     }
 
     /// Run a process, capture stdout/stderr.
+    /// Pipes are drained on background threads before waiting for process exit to avoid deadlock.
+    /// Supports cooperative cancellation: terminates the child process if the task is cancelled.
     static func runProcess(executable: URL, args: [String]) async throws -> ProcessOutput {
         let p = Process()
         p.executableURL = executable; p.arguments = args
         let out = Pipe(); let err = Pipe()
         p.standardOutput = out; p.standardError = err
         do { try p.run() } catch { throw RcloneError.launchFailed(underlying: error) }
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in p.terminationHandler = { _ in c.resume() } }
-        return ProcessOutput(
-            status: p.terminationStatus,
-            stdout: String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "",
-            stderr: String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        )
+
+        return await withTaskCancellationHandler {
+            // Drain pipes on background threads to prevent backpressure deadlock.
+            // readToEndOfFile blocks until the write end is closed (process exits).
+            async let stdoutData = readToEnd(of: out)
+            async let stderrData = readToEnd(of: err)
+
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                p.terminationHandler = { _ in c.resume() }
+            }
+
+            return ProcessOutput(
+                status: p.terminationStatus,
+                stdout: String(data: await stdoutData, encoding: .utf8) ?? "",
+                stderr: String(data: await stderrData, encoding: .utf8) ?? ""
+            )
+        } onCancel: {
+            if p.isRunning { p.terminate() }
+        }
+    }
+
+    /// Read all data from a pipe on a background thread.
+    /// Must run concurrently with the process so the pipe buffer drains.
+    private static func readToEnd(of pipe: Pipe) async -> Data {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                continuation.resume(returning: data)
+            }
+        }
     }
 }
 

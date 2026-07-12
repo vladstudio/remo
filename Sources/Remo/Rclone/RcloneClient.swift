@@ -53,28 +53,6 @@ actor RcloneClient {
         }
     }
 
-    /// Copy a local file or directory to a remote path.
-    func copyToRemote(local url: URL, toRemote dest: RemotePath) async throws {
-        let command = url.hasDirectoryPath ? "copy" : "copyto"
-        let out = try await RcloneExecutable.runProcess(
-            executable: executable, args: [command, url.path, dest.rcloneArgument]
-        )
-        guard out.status == 0 else {
-            throw RcloneError.nonZeroExit(command: command, code: out.status, stderr: out.stderr)
-        }
-    }
-
-    /// Copy a remote file or directory to a local destination.
-    func copyToLocal(source: RemotePath, toLocal dest: URL, isDirectory: Bool) async throws {
-        let command = isDirectory ? "copy" : "copyto"
-        let out = try await RcloneExecutable.runProcess(
-            executable: executable, args: [command, source.rcloneArgument, dest.path]
-        )
-        guard out.status == 0 else {
-            throw RcloneError.nonZeroExit(command: command, code: out.status, stderr: out.stderr)
-        }
-    }
-
     /// Start a transfer (copy/copyto) with progress reporting.
     /// Returns an async stream of progress events. Stream finishes on success or throws on error.
     func startTransfer(args: [String]) -> AsyncThrowingStream<TransferProgress, any Error> {
@@ -86,7 +64,7 @@ actor RcloneClient {
 
                 let stderr = Pipe()
                 process.standardError = stderr
-                process.standardOutput = Pipe()
+                process.standardOutput = FileHandle.nullDevice
 
                 do { try process.run() }
                 catch { continuation.finish(throwing: RcloneError.launchFailed(underlying: error)); return }
@@ -97,6 +75,7 @@ actor RcloneClient {
 
                 let handle = stderr.fileHandleForReading
                 let residual = Residue()
+                let errorBuf = Residue()
 
                 handle.readabilityHandler = { fh in
                     let data = fh.availableData
@@ -108,6 +87,8 @@ actor RcloneClient {
                     for line in lines.dropLast() where !line.isEmpty {
                         if let progress = ProgressParser.parse(line) {
                             continuation.yield(progress)
+                        } else {
+                            errorBuf.value += line + "\n"
                         }
                     }
                 }
@@ -120,6 +101,10 @@ actor RcloneClient {
                         let remaining = handle.availableData
                         var tail = String(data: remaining, encoding: .utf8) ?? ""
                         if !residual.value.isEmpty { tail = residual.value + "\n" + tail }
+                        // Prepend accumulated non-progress stderr lines
+                        if !errorBuf.value.isEmpty {
+                            tail = errorBuf.value + tail
+                        }
                         let trimmed = tail.trimmingCharacters(in: .whitespacesAndNewlines)
                         continuation.finish(throwing: RcloneError.nonZeroExit(
                             command: args.first ?? "transfer", code: p.terminationStatus, stderr: trimmed

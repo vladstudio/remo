@@ -20,7 +20,7 @@ enum ProgressParser {
 
         // Split on commas — we expect 4 parts
         // "1.234 GiB / 2.456 GiB", "50%", "12.345 MiB/s", "ETA 1m30s"
-        let parts = splitOutsideParens(body)
+        let parts = splitOnCommas(body)
         guard parts.count >= 4 else { return nil }
 
         let fractionPart = parts[0].trimmingCharacters(in: .whitespaces)
@@ -48,8 +48,8 @@ enum ProgressParser {
         return TransferProgress(bytesTransferred: transferred, totalBytes: total, speed: speed, eta: eta)
     }
 
-    /// Split on commas, but not inside parentheses (rclone doesn't use parens in stats, but be safe).
-    private static func splitOutsideParens(_ s: String) -> [String] {
+    /// Split on commas.
+    private static func splitOnCommas(_ s: String) -> [String] {
         s.components(separatedBy: ",")
     }
 
