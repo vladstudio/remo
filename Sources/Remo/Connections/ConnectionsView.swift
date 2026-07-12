@@ -77,7 +77,9 @@ struct ConnectionsView: View {
             }
             .padding(.vertical, 2)
             .contentShape(Rectangle())
-            .onTapGesture(count: 2) { connect(name) }
+            .simultaneousGesture(
+                TapGesture(count: 2).onEnded { connect(name) }
+            )
         }
         .alternatingRowBackgrounds()
         .toolbar {
