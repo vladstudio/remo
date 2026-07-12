@@ -20,5 +20,11 @@ struct RemoApp: App {
         }
         .defaultSize(width: 800, height: 500)
         .windowResizability(.contentMinSize)
+
+        WindowGroup(id: "activity") {
+            ActivityView()
+        }
+        .defaultSize(width: 520, height: 400)
+        .windowResizability(.contentSize)
     }
 }

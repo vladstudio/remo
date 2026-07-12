@@ -31,4 +31,42 @@ actor RcloneClient {
             throw RcloneError.badJSON(error.localizedDescription)
         }
     }
+
+    func createDirectory(at path: RemotePath) async throws {
+        let out = try await RcloneExecutable.runProcess(executable: executable, args: ["mkdir", path.rcloneArgument])
+        guard out.status == 0 else {
+            throw RcloneError.nonZeroExit(command: "mkdir", code: out.status, stderr: out.stderr)
+        }
+    }
+
+    func delete(_ item: RemoteItem, from parent: RemotePath) async throws {
+        let command = item.isDirectory ? "purge" : "deletefile"
+        let target = parent.appending(item.name)
+        let out = try await RcloneExecutable.runProcess(executable: executable, args: [command, target.rcloneArgument])
+        guard out.status == 0 else {
+            throw RcloneError.nonZeroExit(command: command, code: out.status, stderr: out.stderr)
+        }
+    }
+
+    /// Copy a local file or directory to a remote path.
+    func copyToRemote(local url: URL, toRemote dest: RemotePath) async throws {
+        let command = url.hasDirectoryPath ? "copy" : "copyto"
+        let out = try await RcloneExecutable.runProcess(
+            executable: executable, args: [command, url.path, dest.rcloneArgument]
+        )
+        guard out.status == 0 else {
+            throw RcloneError.nonZeroExit(command: command, code: out.status, stderr: out.stderr)
+        }
+    }
+
+    /// Copy a remote file or directory to a local destination.
+    func copyToLocal(source: RemotePath, toLocal dest: URL, isDirectory: Bool) async throws {
+        let command = isDirectory ? "copy" : "copyto"
+        let out = try await RcloneExecutable.runProcess(
+            executable: executable, args: [command, source.rcloneArgument, dest.path]
+        )
+        guard out.status == 0 else {
+            throw RcloneError.nonZeroExit(command: command, code: out.status, stderr: out.stderr)
+        }
+    }
 }

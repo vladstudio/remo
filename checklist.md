@@ -48,15 +48,21 @@
 - `RcloneClient` streamlined: removed `MARK:` comments, merged short methods, inlined single-use helper
 - `AppModel.swift`: 26 lines down from ~50 (enum collapse eliminated 3 published vars + init boilerplate)
 
-## Phase 4 — Native file browser
-- [ ] `FileTableView` — `NSViewRepresentable` wrapping `NSTableView`
-- [ ] Columns: Name (icon), Size (blank for folders), Modified
-- [ ] Native selection: single-click, Cmd-click, Shift-click, keyboard arrows
-- [ ] Double-click activation: Up → parent, folder → enter, file → download to ~/Downloads
-- [ ] `FilesWindowView` with toolbar: Back, Forward, New Folder, Upload, Download, Delete
-- [ ] Activity button with active transfer count
-- [ ] Empty state, loading spinner, inline error with Retry
-- [ ] Toolbar enablement/disabling based on selection and loading state
+## Phase 4 — Native file browser (DONE)
+- [x] `FileTableView` — `NSViewRepresentable` wrapping `NSTableView` with Up row, Name/Size/Date columns
+- [x] Columns: Name (icon+text), Size (byte-formatted, blank for folders), Modified (date shorthand)
+- [x] Native multi-selection: single-click, Cmd-click, Shift-click, keyboard arrows, `shouldSelectRow` prevents Up row selection
+- [x] Double-click activation: Up → parent, folder → enter, file → download to ~/Downloads (`copyto`)
+- [x] `FilesWindowView` toolbar: Back, Forward, New Folder (alert), Upload (fileImporter panel), Download (to Downloads), Delete (confirmation alert)
+- [x] Activity button — opens placeholder `ActivityView` WindowGroup (id: "activity")
+- [x] Empty state, loading spinner, inline error with Retry — preserved from Phase 3, conditionally shown around FileTableView
+- [x] Toolbar enablement — `canCreateFolder`/`canUpload` disabled during load/mutate/error, `canDelete`/`canDownload` disabled when nothing selected
+
+### Added in Phase 4
+- `RcloneClient`: `createDirectory(at:)`, `delete(_:from:)`, `copyToRemote(local:toRemote:)`, `copyToLocal(source:toLocal:isDirectory:)`
+- `FilesBrowserModel`: `selectedItemIDs` tracking, `isMutating` guard, `createFolder(named:)`, `deleteSelection()`, `upload(urls:)`, `downloadSelection(to:)`, `activate(_:)`
+- `FileTableView.swift`: NSTableView wrapper with `NSTableViewDataSource`/`NSTableViewDelegate` coordinator
+- `ActivityView.swift`: placeholder scene
 
 ## Phase 5 — CRUD and basic transfers
 - [ ] New Folder — name validation, `mkdir`, reload

@@ -1,14 +1,23 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct FilesWindowView: View {
     let remoteName: String
     @Environment(AppModel.self) private var appModel
+    @Environment(\.openWindow) private var openWindow
     @State private var model: FilesBrowserModel?
+
+    @State private var showNewFolder = false
+    @State private var newFolderName = ""
+    @State private var showUpload = false
+    @State private var showDeleteConfirm = false
+    @State private var showDownloadError = false
+    @State private var downloadErrorMessage = ""
 
     var body: some View {
         Group {
             if let model {
-                VStack(spacing: 0) { toolbar(model); Divider(); fileList(model) }
+                VStack(spacing: 0) { toolbar(model); Divider(); content(model) }
             } else {
                 VStack(spacing: 12) {
                     ProgressView(); Text("Opening \(remoteName)…").foregroundStyle(.secondary)
@@ -20,25 +29,72 @@ struct FilesWindowView: View {
             let m = FilesBrowserModel(remoteName: remoteName, client: client)
             model = m; await m.reload()
         }
+        .alert("New Folder", isPresented: $showNewFolder) {
+            TextField("Folder name", text: $newFolderName)
+            Button("Cancel", role: .cancel) { newFolderName = "" }
+            Button("Create") {
+                let name = newFolderName
+                newFolderName = ""
+                Task { await model?.createFolder(named: name) }
+            }.disabled(!RemotePath.validateName(newFolderName))
+        } message: { Text("Enter a name for the new folder.") }
+        .alert("Delete", isPresented: $showDeleteConfirm) {
+            Button("Cancel", role: .cancel) { }
+            Button("Delete", role: .destructive) { Task { await model?.deleteSelection() } }
+        } message: {
+            let count = model?.selectedItems.count ?? 0
+            Text(count == 1
+                 ? "Delete \(model?.selectedItems.first?.name ?? "")? Folders are removed recursively."
+                 : "Delete \(count) items? Folders are removed recursively.")
+        }
+        .alert("Download Error", isPresented: $showDownloadError) {
+            Button("OK") { }
+        } message: { Text(downloadErrorMessage) }
     }
+
+    // MARK: - Toolbar
 
     private func toolbar(_ m: FilesBrowserModel) -> some View {
         HStack(spacing: 4) {
             Button("Back", systemImage: "chevron.left") { m.goBack() }.disabled(!m.canGoBack).help("Back")
             Button("Forward", systemImage: "chevron.right") { m.goForward() }.disabled(!m.canGoForward).help("Forward")
-            Button("Up", systemImage: "arrow.up.doc") { m.goUp() }.disabled(m.isRoot).help("Parent folder")
+
             Divider().frame(height: 20)
+
             Text(m.isRoot ? m.currentPath.remoteName : m.currentPath.components.last!)
                 .font(.subheadline).lineLimit(1).truncationMode(.middle)
                 .help(m.currentPath.rcloneArgument).frame(maxWidth: .infinity, alignment: .leading)
-            Spacer()
+
             if m.isLoading { ProgressView().scaleEffect(0.7).controlSize(.small) }
+
+            Divider().frame(height: 20)
+
+            Button("New Folder", systemImage: "folder.badge.plus") { showNewFolder = true }
+                .disabled(!m.canCreateFolder).help("Create new folder")
+            Button("Upload", systemImage: "square.and.arrow.down") { showUpload = true }
+                .disabled(!m.canUpload).help("Upload files or folders")
+            Button("Download", systemImage: "square.and.arrow.up") { downloadSelected(m) }
+                .disabled(!m.canDownload).help("Download selected items")
+            Button("Delete", systemImage: "trash") { showDeleteConfirm = true }
+                .disabled(!m.canDelete).help("Delete selected items")
+
+            Divider().frame(height: 20)
+
+            Button("Activity", systemImage: "tray.full") { openWindow(id: "activity") }
+                .help("Active transfers")
         }
         .padding(.horizontal, 10).padding(.vertical, 6).background(.regularMaterial)
+        .fileImporter(isPresented: $showUpload, allowedContentTypes: [.data, .folder],
+                     allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            model?.upload(urls: urls)
+        }
     }
 
+    // MARK: - Content
+
     @ViewBuilder
-    private func fileList(_ m: FilesBrowserModel) -> some View {
+    private func content(_ m: FilesBrowserModel) -> some View {
         if let error = m.error {
             VStack(spacing: 12) {
                 Spacer()
@@ -53,39 +109,18 @@ struct FilesWindowView: View {
                 Text("This folder is empty").foregroundStyle(.secondary); Spacer()
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List {
-                if !m.isRoot {
-                    Button { m.goUp() } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "arrow.up.doc").foregroundStyle(.secondary)
-                            Text("↑  ..").foregroundStyle(.secondary)
-                        }
-                    }.buttonStyle(.plain).listRowBackground(Color.clear)
-                }
-                ForEach(m.items) { item in
-                    Button {
-                        if item.isDirectory { m.navigateInto(item) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
-                                .foregroundStyle(item.isDirectory ? .blue : .secondary)
-                            Text(item.name).lineLimit(1)
-                            Spacer()
-                            if !item.isDirectory, let size = item.size {
-                                Text(formattedSize(size)).foregroundStyle(.secondary).monospacedDigit()
-                            }
-                            if let date = item.modifiedAt {
-                                Text(date, style: .date).foregroundStyle(.tertiary).frame(width: 80, alignment: .trailing)
-                            }
-                        }.padding(.vertical, 1)
-                    }.buttonStyle(.plain)
-                }
-            }.listStyle(.plain).alternatingRowBackgrounds()
+            FileTableView(model: m, onActivate: { m.activate($0) })
         }
     }
-}
 
-private func formattedSize(_ bytes: Int64) -> String {
-    let f = ByteCountFormatter(); f.countStyle = .file
-    return f.string(fromByteCount: bytes)
+    // MARK: - Helpers
+
+    private func downloadSelected(_ m: FilesBrowserModel) {
+        guard let downloads = try? FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else {
+            downloadErrorMessage = "Cannot locate the Downloads folder"
+            showDownloadError = true
+            return
+        }
+        m.downloadSelection(to: downloads)
+    }
 }
