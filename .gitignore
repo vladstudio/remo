@@ -1,0 +1,26 @@
+# SPM build
+.build/
+.build.*.yaml
+
+# macOS
+.DS_Store
+*~
+
+# Debug symbols
+*.dSYM/
+**/*.dSYM/
+*.dSYM.zip
+
+# Xcode (if anyone opens in Xcode)
+*.xcuserdata/
+DerivedData/
+*.xcbkptlist
+*.xcworkspace/xcuserdata/
+
+# App build artifacts (build.sh output)
+*.app/
+
+# Editor temp files
+*.swp
+*.swo
+*.swn
