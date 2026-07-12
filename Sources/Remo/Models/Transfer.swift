@@ -19,6 +19,7 @@ struct Transfer: Identifiable, Sendable {
     var totalBytes: Int64?
     var speed: String?
     var eta: String?
+    var output = ""
 }
 
 struct TransferProgress: Sendable {

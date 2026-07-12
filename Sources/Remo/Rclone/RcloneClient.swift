@@ -3,7 +3,22 @@ import Foundation
 /// A live rclone transfer. `cancel` is safe to call from any executor.
 struct RcloneTransfer: Sendable {
     let progress: AsyncThrowingStream<TransferProgress, any Error>
+    let output: AsyncStream<String>
     let cancel: @Sendable () -> Void
+}
+
+private final class TransferOutput: @unchecked Sendable {
+    let stream: AsyncStream<String>
+    private let continuation: AsyncStream<String>.Continuation
+
+    init() {
+        var captured: AsyncStream<String>.Continuation?
+        stream = AsyncStream { captured = $0 }
+        continuation = captured!
+    }
+
+    func yield(_ chunk: String) { continuation.yield(chunk) }
+    func finish() { continuation.finish() }
 }
 
 /// Synchronizes access to the child process across AppKit/Foundation callbacks.
@@ -106,9 +121,10 @@ actor RcloneClient {
         }
     }
 
-    /// Starts a transfer with progress reporting and an explicit cancellation handle.
+    /// Starts a transfer with progress and stderr output reporting.
     func startTransfer(args: [String]) -> RcloneTransfer {
         let processRef = TransferProcess()
+        let output = TransferOutput()
         let progress = AsyncThrowingStream<TransferProgress, any Error> { continuation in
             continuation.onTermination = { @Sendable _ in processRef.cancel() }
             Task {
@@ -122,6 +138,7 @@ actor RcloneClient {
                 do {
                     try process.run()
                 } catch {
+                    output.finish()
                     continuation.finish(throwing: RcloneError.launchFailed(underlying: error))
                     return
                 }
@@ -132,6 +149,7 @@ actor RcloneClient {
                 handle.readabilityHandler = { fileHandle in
                     let data = fileHandle.availableData
                     guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
+                    output.yield(chunk)
                     for line in buffer.append(chunk) where !line.isEmpty {
                         if let update = ProgressParser.parse(line) {
                             continuation.yield(update)
@@ -143,6 +161,10 @@ actor RcloneClient {
 
                 process.terminationHandler = { terminated in
                     handle.readabilityHandler = nil
+                    if let tail = String(data: handle.availableData, encoding: .utf8), !tail.isEmpty {
+                        output.yield(tail)
+                    }
+                    output.finish()
                     if terminated.terminationStatus == 0 {
                         continuation.finish()
                     } else {
@@ -155,6 +177,6 @@ actor RcloneClient {
                 }
             }
         }
-        return RcloneTransfer(progress: progress, cancel: processRef.cancel)
+        return RcloneTransfer(progress: progress, output: output.stream, cancel: processRef.cancel)
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 struct ActivityView: View {
     @Environment(\.transferManager) private var transferManager
     @State private var selectedTransferIDs = Set<UUID>()
+    @State private var outputTransferID: UUID?
 
     var body: some View {
         Group {
@@ -29,7 +30,20 @@ struct ActivityView: View {
             }
         }
         .windowTitle("Activity")
+        .sheet(isPresented: Binding(
+            get: { outputTransferID != nil },
+            set: { if !$0 { outputTransferID = nil } }
+        )) {
+            if let id = outputTransferID {
+                TransferOutputView(transferID: id)
+            }
+        }
         .toolbar {
+            ToolbarItem {
+                Button("Output", systemImage: "terminal") { outputTransferID = selectedActiveTransfer?.id }
+                    .disabled(selectedActiveTransfer == nil)
+                    .help("Show rclone output for the selected transfer")
+            }
             ToolbarItem {
                 Button("Cancel", systemImage: "xmark") { cancelSelection() }
                     .disabled(!canCancelSelection)
@@ -52,6 +66,15 @@ struct ActivityView: View {
             }
         }
         .frame(minWidth: 400, minHeight: 300)
+    }
+
+    private var selectedActiveTransfer: Transfer? {
+        guard selectedTransferIDs.count == 1, let id = selectedTransferIDs.first,
+              let transfer = transferManager?.transfers.first(where: { $0.id == id }) else { return nil }
+        switch transfer.state {
+        case .queued, .running: return transfer
+        default: return nil
+        }
     }
 
     private var canCancelSelection: Bool {
@@ -79,6 +102,38 @@ struct ActivityView: View {
             Text("No active transfers").foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct TransferOutputView: View {
+    let transferID: UUID
+    @Environment(\.transferManager) private var transferManager
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let transfer = transferManager?.transfers.first { $0.id == transferID }
+        let output = transfer?.output ?? ""
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(output.isEmpty ? "Waiting for rclone output…" : output)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding()
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: output) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+            }
+        }
+        .frame(minWidth: 640, minHeight: 360)
+        .navigationTitle("rclone Output")
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
     }
 }
 

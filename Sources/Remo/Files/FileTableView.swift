@@ -292,6 +292,11 @@ private final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate
             await manager.setPromiseCanceller(id: id, operation.cancel)
         }
 
+        let outputTask = Task {
+            for await chunk in operation.output {
+                if let id, let manager { await manager.updatePromiseOutput(id: id, chunk: chunk) }
+            }
+        }
         do {
             for try await progress in operation.progress {
                 guard let id, let manager else { continue }
@@ -300,8 +305,10 @@ private final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate
                     totalBytes: progress.totalBytes, speed: progress.speed, eta: progress.eta
                 )
             }
+            await outputTask.value
             if let id, let manager { await manager.completePromiseTransfer(id: id, error: nil) }
         } catch {
+            await outputTask.value
             if let id, let manager { await manager.completePromiseTransfer(id: id, error: error) }
             throw error
         }

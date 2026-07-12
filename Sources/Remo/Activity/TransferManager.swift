@@ -7,6 +7,7 @@ final class TransferManager {
     private(set) var transfers: [Transfer] = []
     private let client: RcloneClient
     @ObservationIgnored private let maxConcurrent = 3
+    @ObservationIgnored private let maxOutputCharacters = 200_000
     @ObservationIgnored private var taskByID: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var queue: [(id: UUID, args: [String])] = []
     @ObservationIgnored private var runningCount = 0
@@ -97,6 +98,10 @@ final class TransferManager {
         updateTransfer(id: id, with: TransferProgress(
             bytesTransferred: bytesTransferred, totalBytes: totalBytes, speed: speed, eta: eta
         ))
+    }
+
+    func updatePromiseOutput(id: UUID, chunk: String) {
+        appendOutput(id: id, chunk: chunk)
     }
 
     func completePromiseTransfer(id: UUID, error: (any Error)?) {
@@ -201,6 +206,11 @@ final class TransferManager {
         let client = self.client
         let task = Task { [weak self] in
             let operation = await client.startTransfer(args: args)
+            let outputTask = Task { @MainActor [weak self] in
+                for await chunk in operation.output {
+                    self?.appendOutput(id: id, chunk: chunk)
+                }
+            }
             let state = await withTaskCancellationHandler(operation: {
                 do {
                     for try await progress in operation.progress {
@@ -213,6 +223,7 @@ final class TransferManager {
             }, onCancel: {
                 operation.cancel()
             })
+            await outputTask.value
             await MainActor.run { self?.finishTransfer(id: id, state: state) }
         }
         taskByID[id] = task
@@ -254,6 +265,14 @@ final class TransferManager {
             }
             startPromise(id: id)
             waiter.resume(returning: true)
+        }
+    }
+
+    private func appendOutput(id: UUID, chunk: String) {
+        guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return }
+        transfers[idx].output += chunk
+        if transfers[idx].output.count > maxOutputCharacters {
+            transfers[idx].output = String(transfers[idx].output.suffix(maxOutputCharacters))
         }
     }
 
