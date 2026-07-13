@@ -35,7 +35,7 @@ struct ConnectionsView: View {
             Button("Try Again") { Task { await appModel.initialize() } }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut("r", modifiers: .command)
-        }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.padding(32).frame(maxWidth: .infinity, minHeight: 200)
     }
 
     @ViewBuilder
@@ -44,7 +44,7 @@ struct ConnectionsView: View {
         case .loading:
             VStack(spacing: 12) {
                 ProgressView(); Text("Loading remotes…").foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.frame(maxWidth: .infinity, minHeight: 200)
         case .empty:
             VStack(spacing: 16) {
                 Image(systemName: "externaldrive.badge.questionmark").font(.largeTitle).foregroundStyle(.secondary)
@@ -54,7 +54,7 @@ struct ConnectionsView: View {
                 Button("Refresh") { Task { await reload() } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut("r", modifiers: .command)
-            }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.padding(32).frame(maxWidth: .infinity, minHeight: 200)
         case .error(let msg):
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.circle").font(.largeTitle).foregroundStyle(.red)
@@ -63,25 +63,37 @@ struct ConnectionsView: View {
                 Button("Retry") { Task { await reload() } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut("r", modifiers: .command)
-            }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.padding(32).frame(maxWidth: .infinity, minHeight: 200)
         case .loaded(let remotes):
             remoteList(remotes)
         }
     }
 
     private func remoteList(_ remotes: [String]) -> some View {
-        List(remotes, id: \.self, selection: $selectedRemote) { name in
-            HStack(spacing: 10) {
-                Image(systemName: "externaldrive.fill").foregroundStyle(.tint)
-                Text(name)
+        VStack(spacing: 0) {
+            ForEach(remotes, id: \.self) { name in
+                HStack(spacing: 10) {
+                    Image(systemName: "externaldrive.fill").foregroundStyle(.tint)
+                    Text(name)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { selectedRemote = name }
+                .simultaneousGesture(
+                    TapGesture(count: 2).onEnded { connect(name) }
+                )
+                .background(
+                    name == selectedRemote
+                        ? Color.accentColor.opacity(0.2)
+                        : Color.clear
+                )
+                Divider().opacity(0.3)
             }
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-                TapGesture(count: 2).onEnded { connect(name) }
-            )
         }
-        .alternatingRowBackgrounds()
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: 200, alignment: .top)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Connect", action: connectSelected)

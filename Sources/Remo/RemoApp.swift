@@ -28,7 +28,7 @@ struct RemoApp: App {
                     appModel.transferManager?.cancelAll()
                 }
         }
-        .defaultSize(width: 420, height: 520)
+        .defaultSize(width: 420, height: 260)
         .windowResizability(.contentMinSize)
 
         WindowGroup(for: String.self) { $remoteName in
