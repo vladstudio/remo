@@ -35,19 +35,20 @@ Remo is a native macOS GUI for rclone. It connects to your existing remotes — 
 
 ## Keyboard shortcuts
 
-| Shortcut | Action |
-|----------|--------|
-| ⌘R | Reload current directory |
-| ⌘[ / ⌘] | Back / Forward |
-| ⌘↑ | Go up |
-| ⇧⌘N | New folder |
-| ⌘U | Upload files |
-| ⌘D | Download selected |
-| ⌘A | Open Activity window |
-| ⌘. | Cancel active transfer |
-| ⌘⌫ | Remove completed transfers |
-| ⏎ | Open selected (folder → navigate, file → download) |
-| ⌫ | Delete selected |
+| Shortcut | Context | Action |
+|----------|---------|--------|
+| ⌘R | File browser | Reload current directory |
+| ⌘[ / ⌘] | File browser | Back / Forward |
+| ⌘↑ | File browser | Go up |
+| ⇧⌘N | File browser | New folder |
+| ⌘U | File browser | Upload files |
+| ⌘D | File browser | Download selected |
+| ⌘A | Any | Open Activity window |
+| ⌘. | Activity | Cancel selected transfers |
+| ⌘⌫ | Activity | Remove selected transfers from list |
+| ⌘⇧⌫ | Activity | Clear completed transfers |
+| ↩ | File browser | Open (folder → navigate, file → download) |
+| ⌫ | File browser | Delete selected |
 
 ## First use
 
