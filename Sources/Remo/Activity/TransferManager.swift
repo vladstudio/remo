@@ -1,29 +1,29 @@
 import Foundation
 
-/// App-wide registry for file transfers. It owns queueing, progress, and cancellation.
+/// App-wide registry for file transfers. Owns queueing, progress, and cancellation.
+/// Promise/Finder-drag transfers are delegated to PromiseTransferHandler.
 @MainActor
 @Observable
 final class TransferManager {
     private(set) var transfers: [Transfer] = []
-    private let client: RcloneClient
+    private let client: RcloneClientProtocol
+    private let promiseHandler: PromiseTransferHandler
     @ObservationIgnored private let maxConcurrent = 3
     @ObservationIgnored private let maxOutputCharacters = 200_000
     @ObservationIgnored private var taskByID: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var queue: [(id: UUID, args: [String])] = []
     @ObservationIgnored private var runningCount = 0
-    @ObservationIgnored private var promiseIDs = Set<UUID>()
-    @ObservationIgnored private var runningPromiseIDs = Set<UUID>()
-    @ObservationIgnored private var waitingPromiseSlots: [UUID: CheckedContinuation<Bool, Never>] = [:]
-    @ObservationIgnored private var promiseCancellers: [UUID: @Sendable () -> Void] = [:]
-    @ObservationIgnored private var cancelledTransferIDs = Set<UUID>()
     @ObservationIgnored private var completionHandlers: [UUID: (TransferState) -> Void] = [:]
 
     var hasTransfers: Bool { !transfers.isEmpty }
     var activeCount: Int { transfers.filter { $0.state == .queued || $0.state == .running }.count }
 
-    init(client: RcloneClient) {
+    init(client: RcloneClientProtocol) {
         self.client = client
+        self.promiseHandler = PromiseTransferHandler()
     }
+
+    // MARK: - Enqueue
 
     @discardableResult
     func enqueueUpload(
@@ -57,41 +57,36 @@ final class TransferManager {
         tryStart(id: id, args: [command, source.rcloneArgument, destination.path])
     }
 
-    /// Registers a Finder file-promise download. It waits for the same concurrency limit as normal transfers.
+    // MARK: - Promise transfers (delegated)
+
     func registerPromiseDownload(source: String, destination: String) -> UUID {
-        let id = UUID()
+        let id = promiseHandler.register()
         transfers.append(Transfer(
             id: id, direction: .download,
             source: source, destination: destination,
             startTime: Date()
         ))
-        promiseIDs.insert(id)
         return id
     }
 
     func beginPromiseTransfer(id: UUID) async -> Bool {
-        guard !Task.isCancelled, promiseIDs.contains(id), !cancelledTransferIDs.contains(id) else { return false }
+        // Fast path — available slot
         if runningCount < maxConcurrent {
-            startPromise(id: id)
+            guard !promiseHandler.isCancelled(id) else { return false }
+            runningCount += 1
+            promiseHandler.markRunning(id)
             return true
         }
-        return await withTaskCancellationHandler(operation: {
-            await withCheckedContinuation { continuation in
-                guard !Task.isCancelled, promiseIDs.contains(id), !cancelledTransferIDs.contains(id) else {
-                    continuation.resume(returning: false)
-                    return
-                }
-                waitingPromiseSlots[id] = continuation
-            }
-        }, onCancel: { [weak self] in
-            Task { @MainActor in self?.cancel(id: id) }
-        })
+        // Wait for a slot
+        let granted = await promiseHandler.waitForSlot(id: id)
+        if granted {
+            runningCount += 1
+        }
+        return granted
     }
 
     func setPromiseCanceller(id: UUID, _ cancel: @escaping @Sendable () -> Void) {
-        guard promiseIDs.contains(id) else { return }
-        promiseCancellers[id] = cancel
-        if cancelledTransferIDs.contains(id) { cancel() }
+        promiseHandler.setCanceller(id: id, cancel)
     }
 
     func updatePromiseProgress(id: UUID, bytesTransferred: Int64, totalBytes: Int64?, speed: String?, eta: String?) {
@@ -105,14 +100,10 @@ final class TransferManager {
     }
 
     func completePromiseTransfer(id: UUID, error: (any Error)?) {
-        let wasCancelled = cancelledTransferIDs.remove(id) != nil
-        promiseCancellers[id] = nil
-        promiseIDs.remove(id)
-        if runningPromiseIDs.remove(id) != nil {
-            runningCount -= 1
-        }
+        promiseHandler.complete(id: id)
+        runningCount -= 1
         if let idx = transfers.firstIndex(where: { $0.id == id }) {
-            if wasCancelled || error is CancellationError {
+            if error is CancellationError {
                 transfers[idx].state = .cancelled
             } else if let error {
                 transfers[idx].state = .failed(error.localizedDescription)
@@ -123,24 +114,23 @@ final class TransferManager {
         drainQueue()
     }
 
+    // MARK: - Cancel / Remove
+
     func cancel(id: UUID) {
         guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return }
-        let isPromise = promiseIDs.contains(id)
-        let wasRunning = transfers[idx].state == .running
+        let isPromise = promiseHandler.isPromise(id)
         transfers[idx].state = .cancelled
         queue.removeAll { $0.id == id }
         let completion = completionHandlers.removeValue(forKey: id)
 
         if isPromise {
-            cancelledTransferIDs.insert(id)
-            promiseCancellers[id]?()
-            if let waiter = waitingPromiseSlots.removeValue(forKey: id) {
-                waiter.resume(returning: false)
+            if promiseHandler.isRunning(id) || promiseHandler.isAwaitingSlot(id) {
+                runningCount -= 1
             }
+            promiseHandler.cancel(id: id)
         } else {
             taskByID[id]?.cancel()
             taskByID[id] = nil
-            if !wasRunning { cancelledTransferIDs.remove(id) }
         }
         completion?(.cancelled)
     }
@@ -148,14 +138,11 @@ final class TransferManager {
     func remove(id: UUID) {
         taskByID[id]?.cancel()
         taskByID[id] = nil
-        promiseCancellers[id]?()
-        promiseCancellers[id] = nil
-        if let waiter = waitingPromiseSlots.removeValue(forKey: id) {
-            waiter.resume(returning: false)
+        if promiseHandler.isRunning(id) || promiseHandler.isAwaitingSlot(id) {
+            runningCount -= 1
         }
+        promiseHandler.remove(id: id)
         let completion = completionHandlers.removeValue(forKey: id)
-        cancelledTransferIDs.remove(id)
-        promiseIDs.remove(id)
         queue.removeAll { $0.id == id }
         transfers.removeAll { $0.id == id }
         completion?(.cancelled)
@@ -176,19 +163,15 @@ final class TransferManager {
         taskByID.removeAll()
         normalTasks.forEach { $0.cancel() }
 
-        cancelledTransferIDs.formUnion(promiseIDs)
-        let cancellers = Array(promiseCancellers.values)
-        cancellers.forEach { $0() }
-        promiseCancellers.removeAll()
-        let waiters = Array(waitingPromiseSlots.values)
-        waitingPromiseSlots.removeAll()
-        waiters.forEach { $0.resume(returning: false) }
+        promiseHandler.cancelAll()
         queue.removeAll()
 
         for index in transfers.indices where transfers[index].state == .queued || transfers[index].state == .running {
             transfers[index].state = .cancelled
         }
     }
+
+    // MARK: - Private
 
     private func tryStart(id: UUID, args: [String]) {
         guard runningCount < maxConcurrent else {
@@ -205,7 +188,7 @@ final class TransferManager {
 
         let client = self.client
         let task = Task { [weak self] in
-            let operation = await client.startTransfer(args: args)
+            let operation = client.startTransfer(args: args)
             let outputTask = Task { @MainActor [weak self] in
                 for await chunk in operation.output {
                     self?.appendOutput(id: id, chunk: chunk)
@@ -230,23 +213,14 @@ final class TransferManager {
     }
 
     private func finishTransfer(id: UUID, state: TransferState) {
-        let wasCancelled = cancelledTransferIDs.remove(id) != nil
-        let finalState: TransferState = wasCancelled ? .cancelled : state
         if let idx = transfers.firstIndex(where: { $0.id == id }) {
-            transfers[idx].state = finalState
+            transfers[idx].state = state
         }
         runningCount -= 1
         taskByID[id] = nil
         let completion = completionHandlers.removeValue(forKey: id)
-        completion?(finalState)
+        completion?(state)
         drainQueue()
-    }
-
-    private func startPromise(id: UUID) {
-        guard let idx = transfers.firstIndex(where: { $0.id == id }) else { return }
-        runningCount += 1
-        runningPromiseIDs.insert(id)
-        transfers[idx].state = .running
     }
 
     private func drainQueue() {
@@ -257,14 +231,8 @@ final class TransferManager {
                 doStart(id: next.id, args: next.args)
                 continue
             }
-            guard let (id, waiter) = waitingPromiseSlots.first else { break }
-            waitingPromiseSlots[id] = nil
-            guard promiseIDs.contains(id), !cancelledTransferIDs.contains(id), transfers.contains(where: { $0.id == id }) else {
-                waiter.resume(returning: false)
-                continue
-            }
-            startPromise(id: id)
-            waiter.resume(returning: true)
+            guard promiseHandler.tryDrainOne(maxConcurrent: maxConcurrent, runningCount: runningCount) != nil else { break }
+            runningCount += 1
         }
     }
 

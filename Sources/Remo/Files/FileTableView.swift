@@ -2,16 +2,16 @@ import SwiftUI
 @preconcurrency import AppKit
 import UniformTypeIdentifiers
 
-/// Compact byte formatter: 123B, 123Kb, 1.23Mb, 123Mb, 1.23Gb
+/// Compact byte formatter using binary units: 123 B, 12.3 KiB, 1.2 MiB, 123 GiB
 private func fmtSize(_ bytes: Int64) -> String {
-    let units = ["B", "Kb", "Mb", "Gb", "Tb"]
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"]
     var v = Double(bytes), u = 0
-    while abs(v) >= 1000 && u < units.count - 1 { v /= 1000; u += 1 }
-    if u == 0 { return "\(bytes)B" }
-    let s = v >= 100 ? "\(Int(v))" : v >= 10
-        ? String(format: "%.1f", v).replacingOccurrences(of: "\\.0$", with: "", options: .regularExpression)
-        : String(format: "%.2f", v).replacingOccurrences(of: "\\.?0+$", with: "", options: .regularExpression)
-    return "\(s)\(units[u])"
+    while abs(v) >= 1024 && u < units.count - 1 { v /= 1024; u += 1 }
+    if u == 0 || v < 0.01 { return "\(bytes) B" }
+    let s = v >= 100 ? String(format: "%.0f", v)
+        : v >= 10 ? String(format: "%.1f", v)
+        : String(format: "%.2f", v)
+    return "\(s) \(units[u])"
 }
 
 /// Dequeues or creates an NSTableCellView with image (18x18) + text field, ready to fill.
@@ -170,7 +170,7 @@ struct FileTableView: NSViewRepresentable {
     let onDownload: (RemoteItem) -> Void
     let onOpenIn: (RemoteItem) -> Void
     let transferManager: TransferManager?
-    let rcloneClient: RcloneClient?
+    let rcloneClient: RcloneClientProtocol?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model, client: rcloneClient, manager: transferManager, onActivate: onActivate)
@@ -260,7 +260,7 @@ extension FileTableView {
         var model: FilesBrowserModel
         let onActivate: (RemoteItem) -> Void
         var isUpdatingSelection = false
-        let rcloneClient: RcloneClient?
+        let rcloneClient: RcloneClientProtocol?
         let transferManager: TransferManager?
         /// Retains active DragPromiseDelegates while their NSFilePromiseProvider is alive.
         /// Uses weak-to-strong map table so entries auto-remove when the provider is deallocated.
@@ -268,7 +268,7 @@ extension FileTableView {
             keyOptions: .weakMemory, valueOptions: .strongMemory
         )
 
-        init(model: FilesBrowserModel, client: RcloneClient?, manager: TransferManager?, onActivate: @escaping (RemoteItem) -> Void) {
+        init(model: FilesBrowserModel, client: RcloneClientProtocol?, manager: TransferManager?, onActivate: @escaping (RemoteItem) -> Void) {
             self.model = model
             self.rcloneClient = client
             self.transferManager = manager
@@ -327,12 +327,12 @@ extension FileTableView.Coordinator {
 // MARK: - File Promise Delegate
 
 private final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
-    let client: RcloneClient
+    let client: RcloneClientProtocol
     let item: RemoteItem
     let sourcePath: RemotePath
     weak var transferManager: TransferManager?
 
-    init(client: RcloneClient, item: RemoteItem, sourcePath: RemotePath, transferManager: TransferManager?) {
+    init(client: RcloneClientProtocol, item: RemoteItem, sourcePath: RemotePath, transferManager: TransferManager?) {
         self.client = client
         self.item = item
         self.sourcePath = sourcePath
@@ -362,7 +362,7 @@ private final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate
             throw CancellationError()
         }
 
-        let operation = await client.startTransfer(args: args)
+        let operation = client.startTransfer(args: args)
         if let id, let manager {
             await manager.setPromiseCanceller(id: id, operation.cancel)
         }

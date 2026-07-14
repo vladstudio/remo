@@ -12,7 +12,7 @@ final class ConnectionsModel {
 
     private(set) var state: State = .loading
 
-    func load(client: RcloneClient) async {
+    func load(client: RcloneClientProtocol) async {
         state = .loading
         do {
             let remotes = try await client.listRemotes()

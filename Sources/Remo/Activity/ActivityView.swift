@@ -1,71 +1,74 @@
 import SwiftUI
 
+/// Wraps UUID for Identifiable conformance with .sheet(item:)
+private struct TransferID: Identifiable {
+    let id: UUID
+    init(_ id: UUID) { self.id = id }
+}
+
 struct ActivityView: View {
     @Environment(\.transferManager) private var transferManager
     @State private var selectedTransferIDs = Set<UUID>()
-    @State private var outputTransferID: UUID?
+    @State private var outputTransferID: TransferID?
 
     var body: some View {
-        Group {
-            if let tm = transferManager {
-                if tm.transfers.isEmpty {
-                    emptyState
-                } else {
-                    List(selection: $selectedTransferIDs) {
-                        ForEach(tm.transfers) { transfer in
-                            TransferRowView(transfer: transfer)
-                                .tag(transfer.id)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    if transfer.state == .queued || transfer.state == .running {
-                                        Button("Cancel", role: .destructive) { tm.cancel(id: transfer.id) }
-                                    }
-                                    Button("Remove", role: .destructive) { tm.remove(id: transfer.id) }
-                                }
+        transferList
+            .windowTitle("Activity")
+            .sheet(item: $outputTransferID) { wrapper in
+                TransferOutputView(transferID: wrapper.id)
+            }
+            .toolbar { toolbarItems }
+            .frame(minWidth: 400, minHeight: 300)
+    }
+
+    @ViewBuilder
+    private var transferList: some View {
+        if let tm = transferManager, !tm.transfers.isEmpty {
+            List(selection: $selectedTransferIDs) {
+                ForEach(tm.transfers) { transfer in
+                    TransferRowView(transfer: transfer)
+                        .tag(transfer.id)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if transfer.state == .queued || transfer.state == .running {
+                                Button("Cancel", role: .destructive) { tm.cancel(id: transfer.id) }
+                            }
+                            Button("Remove", role: .destructive) { tm.remove(id: transfer.id) }
                         }
-                    }
-                    .listStyle(.plain)
                 }
-            } else {
-                emptyState
             }
+            .listStyle(.plain)
+        } else {
+            emptyState
         }
-        .windowTitle("Activity")
-        .sheet(isPresented: Binding(
-            get: { outputTransferID != nil },
-            set: { if !$0 { outputTransferID = nil } }
-        )) {
-            if let id = outputTransferID {
-                TransferOutputView(transferID: id)
-            }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarItems: some ToolbarContent {
+        ToolbarItem {
+            Button("Output", systemImage: "terminal") { outputTransferID = selectedActiveTransfer.map(\.id).map(TransferID.init) }
+                .disabled(selectedActiveTransfer == nil)
+                .help("Show rclone output for the selected transfer")
         }
-        .toolbar {
-            ToolbarItem {
-                Button("Output", systemImage: "terminal") { outputTransferID = selectedActiveTransfer?.id }
-                    .disabled(selectedActiveTransfer == nil)
-                    .help("Show rclone output for the selected transfer")
-            }
-            ToolbarItem {
-                Button("Cancel", systemImage: "xmark") { cancelSelection() }
-                    .disabled(!canCancelSelection)
-                    .keyboardShortcut(".", modifiers: .command)
-                    .help("Cancel selected transfers")
-            }
-            ToolbarItem {
-                Button("Remove", systemImage: "trash") { removeSelection() }
-                    .disabled(selectedTransferIDs.isEmpty)
-                    .keyboardShortcut(.delete, modifiers: .command)
-                    .help("Remove selected transfers")
-            }
-            ToolbarItem {
-                Button("Clear Completed", systemImage: "clear") { transferManager?.clearCompleted() }
-                    .disabled(transferManager?.transfers.allSatisfy { t in
-                        switch t.state { case .completed, .failed, .cancelled: false; default: true }
-                    } ?? true)
-                    .keyboardShortcut(.delete, modifiers: [.command, .shift])
-                    .help("Remove completed transfers from the list")
-            }
+        ToolbarItem {
+            Button("Cancel", systemImage: "xmark") { cancelSelection() }
+                .disabled(!canCancelSelection)
+                .keyboardShortcut(".", modifiers: .command)
+                .help("Cancel selected transfers")
         }
-        .frame(minWidth: 400, minHeight: 300)
+        ToolbarItem {
+            Button("Remove", systemImage: "trash") { removeSelection() }
+                .disabled(selectedTransferIDs.isEmpty)
+                .keyboardShortcut(.delete, modifiers: .command)
+                .help("Remove selected transfers")
+        }
+        ToolbarItem {
+            Button("Clear Completed", systemImage: "clear") { transferManager?.clearCompleted() }
+                .disabled(transferManager?.transfers.allSatisfy { t in
+                    switch t.state { case .completed, .failed, .cancelled: false; default: true }
+                } ?? true)
+                .keyboardShortcut(.delete, modifiers: [.command, .shift])
+                .help("Remove completed transfers from the list")
+        }
     }
 
     private var selectedActiveTransfer: Transfer? {

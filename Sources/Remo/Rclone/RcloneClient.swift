@@ -73,7 +73,7 @@ private final class StderrBuffer: @unchecked Sendable {
     }
 }
 
-actor RcloneClient {
+actor RcloneClient: RcloneClientProtocol {
     let executable: URL
     init(executable: URL) { self.executable = executable }
 
@@ -134,7 +134,8 @@ actor RcloneClient {
     }
 
     /// Starts a transfer with progress and stderr output reporting.
-    func startTransfer(args: [String]) -> RcloneTransfer {
+    /// Nonisolated because it creates a new Process and doesn't access actor state.
+    nonisolated func startTransfer(args: [String]) -> RcloneTransfer {
         let processRef = TransferProcess()
         let output = TransferOutput()
         let progress = AsyncThrowingStream<TransferProgress, any Error> { continuation in

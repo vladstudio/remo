@@ -11,6 +11,7 @@ final class AppModel {
     private var fileWindowIDs = Set<UUID>()
 
     var rcloneClient: RcloneClient? { if case .ready(let c) = rclone { c } else { nil } }
+    var rcloneClientProtocol: RcloneClientProtocol? { rcloneClient }
     var rcloneClientExecutable: String? { rcloneClient?.executable.path }
 
     init() { Task { await initialize() } }

@@ -23,7 +23,7 @@ final class FilesBrowserModel {
     private var loadTask: Task<Void, Never>?
 
     @ObservationIgnored private var uploadBatches: [UUID: (path: RemotePath, remaining: Int, succeeded: Bool)] = [:]
-    nonisolated private let client: RcloneClient
+    nonisolated private let client: RcloneClientProtocol
 
     var canNavigate: Bool { !isLoading }
     var canGoBack: Bool { !isLoading && !backStack.isEmpty }
@@ -35,7 +35,7 @@ final class FilesBrowserModel {
     var canDelete: Bool { !isLoading && !selectedItemIDs.isEmpty && !isMutating && error == nil }
     var canDownload: Bool { !isLoading && !selectedItemIDs.isEmpty && !isMutating && error == nil }
 
-    init(remoteName: String, client: RcloneClient) {
+    init(remoteName: String, client: RcloneClientProtocol) {
         self.currentPath = RemotePath(remoteName: remoteName)
         self.client = client
     }
