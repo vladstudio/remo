@@ -5,7 +5,7 @@ struct RemoteLocation: Hashable {
     var components: [String]
 
     var target: String {
-        remote + components.joined(separator: "/")
+        remote + "/" + components.joined(separator: "/")
     }
 
     var displayPath: String {

@@ -6,14 +6,15 @@ import SwiftUI
 struct RemoRootView: View {
     @EnvironmentObject private var commands: RemoCommandState
     @StateObject private var model: BrowserModel
+    @StateObject private var transfers: TransferManager
     @State private var namingAction: NamingAction?
     @State private var pendingDelete: [RemoteItem]?
-    @State private var transferPanelExpanded = true
 
     init() {
         let service = RcloneService()
         let transfers = TransferManager(service: service)
         _model = StateObject(wrappedValue: BrowserModel(service: service, transfers: transfers))
+        _transfers = StateObject(wrappedValue: transfers)
     }
 
     var body: some View {
@@ -68,6 +69,13 @@ struct RemoRootView: View {
                             .tag(remote)
                     }
                 }
+                if !transfers.transfers.isEmpty {
+                    Section("Transfers") {
+                        ForEach(transfers.transfers.reversed()) { transfer in
+                            TransferSidebarRow(transfer: transfer, manager: transfers)
+                        }
+                    }
+                }
             }
             .listStyle(.sidebar)
 
@@ -81,6 +89,18 @@ struct RemoRootView: View {
             .buttonStyle(.plain)
             .padding(10)
             .help("Reload remotes from rclone")
+            if transfers.transfers.contains(where: { $0.status.isFinished }) {
+                Button {
+                    transfers.clearFinished()
+                } label: {
+                    Label("Clear Finished", systemImage: "trash")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+                .help("Clear finished transfers")
+            }
         }
     }
 
@@ -153,9 +173,6 @@ struct RemoRootView: View {
                 }
             }
 
-            if !model.transfers.transfers.isEmpty {
-                TransferPanel(manager: model.transfers, isExpanded: $transferPanelExpanded)
-            }
         }
     }
 
@@ -319,7 +336,7 @@ struct RemoRootView: View {
             if model.location != nil { namingAction = NamingAction(kind: .newFolder) } else { NSSound.beep() }
         case .rename: showRename()
         case .delete: confirmDelete()
-        case .cancelTransfer: model.transfers.cancelActive()
+        case .cancelTransfer: transfers.cancelActive()
         }
     }
 }
@@ -423,89 +440,41 @@ private struct ErrorBanner: View {
     }
 }
 
-private struct TransferPanel: View {
-    @ObservedObject var manager: TransferManager
-    @Binding var isExpanded: Bool
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack {
-                Button {
-                    isExpanded.toggle()
-                } label: {
-                    Label("Transfers (\(manager.transfers.count))", systemImage: isExpanded ? "chevron.down" : "chevron.right")
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                Button("Clear Finished") { manager.clearFinished() }
-                    .disabled(!manager.transfers.contains(where: { $0.status.isFinished }))
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 32)
-
-            if isExpanded {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(manager.transfers.reversed()) { transfer in
-                            TransferRow(transfer: transfer, manager: manager)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                }
-                .frame(maxHeight: 130)
-            }
-        }
-        .background(.bar)
-    }
-}
-
-private struct TransferRow: View {
+private struct TransferSidebarRow: View {
     @ObservedObject var transfer: TransferRecord
     let manager: TransferManager
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: transfer.direction == .upload ? "arrow.up.circle" : "arrow.down.circle")
-                .foregroundStyle(.secondary)
-            Text(transfer.title).lineLimit(1)
-            Spacer()
-            statusView
-                .frame(width: 180, alignment: .trailing)
-            actionButton
+        HStack(spacing: 6) {
+            icon
+            Text(transfer.title)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+            action
         }
-        .frame(height: 24)
-        .help(transfer.status.errorMessage ?? "")
+        .help(transfer.status.errorMessage ?? transfer.title)
     }
 
     @ViewBuilder
-    private var statusView: some View {
+    private var icon: some View {
         switch transfer.status {
         case .queued:
-            Text("Queued").foregroundStyle(.secondary)
+            Image(systemName: transfer.direction == .upload ? "arrow.up.circle" : "arrow.down.circle")
+                .foregroundStyle(.secondary)
         case .running:
-            if let progress = transfer.progress {
-                ProgressView(value: progress)
-            } else {
-                ProgressView().controlSize(.small)
-            }
+            ProgressView().controlSize(.small)
         case .completed:
-            Label("Done", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-        case .failed(let message):
-            Label {
-                Text(message).lineLimit(1)
-            } icon: {
-                Image(systemName: "exclamationmark.circle.fill")
-            }
-            .foregroundStyle(.red)
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
         case .cancelled:
-            Text("Cancelled").foregroundStyle(.secondary)
+            Image(systemName: "minus.circle").foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder
-    private var actionButton: some View {
+    private var action: some View {
         switch transfer.status {
         case .queued, .running:
             Button { manager.cancel(transfer) } label: { Image(systemName: "xmark") }
@@ -516,7 +485,7 @@ private struct TransferRow: View {
                 .buttonStyle(.borderless)
                 .help("Retry")
         default:
-            Color.clear.frame(width: 16, height: 16)
+            EmptyView()
         }
     }
 }
