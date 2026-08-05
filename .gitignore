@@ -1,0 +1,20 @@
+# Build artifacts
+.build/
+DerivedData/
+*.o
+*.d
+
+# Swift Package Manager
+.swiftpm/
+Packages/
+
+# Xcode
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.xccheckout
+*.xcscmblueprint
+
+# macOS
+.DS_Store
+*.app/
