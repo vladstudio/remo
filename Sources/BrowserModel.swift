@@ -9,6 +9,7 @@ final class BrowserModel: ObservableObject {
     @Published var selection: Set<RemoteItem.ID> = []
     @Published private(set) var isLoading = false
     @Published var errorMessage: String?
+    @Published var sidebarSelection: SidebarItem?
 
     let transfers: TransferManager
     private let service: RcloneService
@@ -16,6 +17,7 @@ final class BrowserModel: ObservableObject {
     private var historyIndex = -1
     private var loadToken = UUID()
     private var refreshTask: Task<Void, Never>?
+    private var remotePaths: [String: [String]] = [:]
 
     init(service: RcloneService, transfers: TransferManager) {
         self.service = service
@@ -27,6 +29,19 @@ final class BrowserModel: ObservableObject {
 
     var selectedItems: [RemoteItem] {
         items.filter { selection.contains($0.id) }
+    }
+
+    var isBrowsing: Bool {
+        if case .remote = sidebarSelection { return true }
+        return false
+    }
+
+    func clearFinished() {
+        let selectedID = if case .transfer(let id) = sidebarSelection { id } else { UUID() }
+        transfers.clearFinished()
+        if !transfers.transfers.contains(where: { $0.id == selectedID }), let remote = location?.remote {
+            sidebarSelection = .remote(remote)
+        }
     }
 
     var canGoBack: Bool { historyIndex > 0 }
@@ -42,29 +57,39 @@ final class BrowserModel: ObservableObject {
                 if let current = location?.remote, loaded.contains(current) { return }
                 let saved = UserDefaults.standard.string(forKey: "selectedRemote")
                 if let remote = loaded.first(where: { $0 == saved }) ?? loaded.first {
-                    selectRemote(remote)
+                    select(.remote(remote))
                 } else {
                     location = nil
                     items = []
+                    sidebarSelection = nil
                 }
             } catch {
                 remotes = []
                 location = nil
                 items = []
+                sidebarSelection = nil
                 errorMessage = error.localizedDescription
             }
         }
     }
 
     func selectRemote(_ remote: String) {
-        guard remotes.contains(remote), location?.remote != remote else { return }
+        guard remotes.contains(remote) else { return }
+        if location?.remote == remote { return }
+        if let current = location { remotePaths[current.remote] = current.components }
         UserDefaults.standard.set(remote, forKey: "selectedRemote")
-        history = [[]]
+        let components = remotePaths[remote] ?? []
+        history = [components]
         historyIndex = 0
-        location = RemoteLocation(remote: remote, components: [])
+        location = RemoteLocation(remote: remote, components: components)
         selection = []
         items = []
         refresh()
+    }
+
+    func select(_ item: SidebarItem) {
+        sidebarSelection = item
+        if case .remote(let remote) = item { selectRemote(remote) }
     }
 
     func openSelected() {

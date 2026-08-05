@@ -77,3 +77,8 @@ enum TransferStatus: Equatable {
     case failed(String)
     case cancelled
 }
+
+enum SidebarItem: Hashable {
+    case remote(String)
+    case transfer(UUID)
+}

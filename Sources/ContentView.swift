@@ -10,7 +10,6 @@ struct RemoRootView: View {
     @State private var namingAction: NamingAction?
     @State private var pendingDelete: [RemoteItem]?
     @State private var copiedPath = false
-    @State private var logTransfer: TransferRecord?
 
     init() {
         let service = RcloneService()
@@ -55,7 +54,6 @@ struct RemoRootView: View {
         } message: {
             Text(deleteMessage)
         }
-        .sheet(item: $logTransfer) { LogBody(record: $0) }
         .onAppear { model.loadRemotes() }
         .onReceive(commands.$command.compactMap { $0 }) { command in
             handle(command)
@@ -65,19 +63,18 @@ struct RemoRootView: View {
 
     private var sidebar: some View {
         VStack(spacing: 0) {
-            List(selection: remoteSelection) {
+            List(selection: sidebarSelection) {
                 Section("Remotes") {
                     ForEach(model.remotes, id: \.self) { remote in
                         Label(remote.dropLastColon, systemImage: "externaldrive.connected.to.line.below")
-                            .tag(remote)
+                            .tag(SidebarItem.remote(remote))
                     }
                 }
                 if !transfers.transfers.isEmpty {
                     Section("Transfers") {
                         ForEach(transfers.transfers.reversed()) { transfer in
-                            TransferSidebarRow(transfer: transfer, manager: transfers) {
-                                logTransfer = transfer
-                            }
+                            TransferSidebarRow(transfer: transfer, manager: transfers)
+                                .tag(SidebarItem.transfer(transfer.id))
                         }
                     }
                 }
@@ -97,7 +94,7 @@ struct RemoRootView: View {
 
                 if transfers.transfers.contains(where: { $0.status.isFinished }) {
                     Button {
-                        transfers.clearFinished()
+                        model.clearFinished()
                     } label: {
                         Image(systemName: "trash")
                     }
@@ -109,16 +106,22 @@ struct RemoRootView: View {
         }
     }
 
-    private var remoteSelection: Binding<String?> {
+    private var sidebarSelection: Binding<SidebarItem?> {
         Binding(
-            get: { model.location?.remote },
-            set: { if let remote = $0 { model.selectRemote(remote) } }
+            get: { model.sidebarSelection },
+            set: { if let item = $0 { model.select(item) } }
         )
     }
 
     private var detail: some View {
         VStack(spacing: 0) {
-            if let location = model.location {
+            if case .transfer(let id) = model.sidebarSelection {
+                if let record = transfers.transfers.first(where: { $0.id == id }) {
+                    LogBody(record: record)
+                } else {
+                    ContentUnavailableView("Transfer not found", systemImage: "doc.text.magnifier")
+                }
+            } else if let location = model.location {
                 HStack(spacing: 8) {
                     Image(systemName: copiedPath ? "checkmark.circle.fill" : "network")
                         .foregroundStyle(copiedPath ? .green : .secondary)
@@ -186,6 +189,7 @@ struct RemoRootView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        if model.isBrowsing {
         ToolbarItemGroup(placement: .navigation) {
             Button(action: model.goBack) {
                 Label("Back", systemImage: "chevron.left")
@@ -244,6 +248,7 @@ struct RemoRootView: View {
             }
             .disabled(model.selectedItems.isEmpty)
             .help("Delete… (⌘Delete)")
+        }
         }
     }
 
@@ -458,19 +463,13 @@ private struct ErrorBanner: View {
 private struct TransferSidebarRow: View {
     @ObservedObject var transfer: TransferRecord
     let manager: TransferManager
-    let onShowLog: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            Button(action: onShowLog) {
-                HStack(spacing: 6) {
-                    icon
-                    Text(transfer.title)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            .buttonStyle(.plain)
+            icon
+            Text(transfer.title)
+                .lineLimit(1)
+                .truncationMode(.middle)
             Spacer(minLength: 0)
             action
         }
@@ -516,9 +515,17 @@ private struct LogBody: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(record.title).font(.headline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
+            HStack(spacing: 8) {
+                Image(systemName: "terminal")
+                    .foregroundStyle(.secondary)
+                Text(record.title)
+                    .font(.system(.body, design: .monospaced))
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(.bar)
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
@@ -533,7 +540,6 @@ private struct LogBody: View {
                 .onAppear { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
-        .frame(minWidth: 520, minHeight: 320)
     }
 }
 
