@@ -63,6 +63,7 @@ struct BrowserTable: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let table = scrollView.documentView as? NSTableView else { return }
         context.coordinator.parent = self
+        context.coordinator.promiseDelegates.removeAll { $0.done }
         if context.coordinator.items != items {
             context.coordinator.items = items
             table.reloadData()
@@ -79,7 +80,7 @@ struct BrowserTable: NSViewRepresentable {
         var parent: BrowserTable
         var items: [RemoteItem]
         var selectedIDs: Set<RemoteItem.ID>
-        private var promiseDelegates: [FilePromiseDelegate] = []
+        fileprivate var promiseDelegates: [FilePromiseDelegate] = []
 
         init(_ parent: BrowserTable) {
             self.parent = parent
@@ -262,6 +263,7 @@ private final class FilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate
     let item: RemoteItem
     let location: RemoteLocation
     let transfers: TransferManager
+    fileprivate var done = false
 
     init(item: RemoteItem, location: RemoteLocation, transfers: TransferManager) {
         self.item = item
@@ -279,7 +281,10 @@ private final class FilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate
         completionHandler: @escaping (Error?) -> Void
     ) {
         Task { @MainActor in
-            transfers.download(item, from: location, to: url, completion: completionHandler)
+            transfers.download(item, from: location, to: url) { error in
+                self.done = true
+                completionHandler(error)
+            }
         }
     }
 }

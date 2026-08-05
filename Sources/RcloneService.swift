@@ -5,7 +5,7 @@ struct RcloneError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-final class RcloneService {
+final class RcloneService: Sendable {
     private let executableURL: URL?
 
     init() {

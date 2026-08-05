@@ -18,18 +18,7 @@ enum RemoCommand {
 
 @MainActor
 final class RemoCommandState: ObservableObject {
-    @Published private(set) var serial = 0
-    private(set) var pending: RemoCommand?
-
-    func send(_ command: RemoCommand) {
-        pending = command
-        serial &+= 1
-    }
-
-    func consume() -> RemoCommand? {
-        defer { pending = nil }
-        return pending
-    }
+    @Published var command: RemoCommand?
 }
 
 @main
@@ -77,7 +66,7 @@ struct RemoApp: App {
         key: KeyEquivalent,
         modifiers: EventModifiers
     ) -> some View {
-        Button(title) { commands.send(command) }
+        Button(title) { commands.command = command }
             .keyboardShortcut(key, modifiers: modifiers)
     }
 }

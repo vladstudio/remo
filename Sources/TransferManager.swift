@@ -24,6 +24,7 @@ final class TransferManager: ObservableObject {
     @Published private(set) var transfers: [TransferRecord] = []
     private let service: RcloneService
     private var running: TransferRecord?
+    var onComplete: ((TransferRecord) -> Void)?
 
     init(service: RcloneService) {
         self.service = service
@@ -31,7 +32,7 @@ final class TransferManager: ObservableObject {
 
     var activeTransfer: TransferRecord? { running }
 
-    func upload(_ urls: [URL], to location: RemoteLocation, completion: (() -> Void)? = nil) {
+    func upload(_ urls: [URL], to location: RemoteLocation) {
         for url in urls {
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
@@ -39,11 +40,7 @@ final class TransferManager: ObservableObject {
             let arguments = isDirectory.boolValue
                 ? ["copy", url.path, destination]
                 : ["copyto", url.path, destination]
-            enqueue(
-                TransferRecord(title: url.lastPathComponent, direction: .upload, arguments: arguments) { error in
-                    if error == nil { completion?() }
-                }
-            )
+            enqueue(TransferRecord(title: url.lastPathComponent, direction: .upload, arguments: arguments))
         }
     }
 
@@ -77,6 +74,7 @@ final class TransferManager: ObservableObject {
             transfer.status = .cancelled
             transfer.completion?(CancellationError())
             transfer.completion = nil
+            onComplete?(transfer)
         case .running:
             transfer.status = .cancelled
             transfer.process?.terminate()
@@ -149,6 +147,7 @@ final class TransferManager: ObservableObject {
                     next.completion?(error)
                 }
             }
+            onComplete?(next)
             next.completion = nil
             next.process = nil
             if running === next { running = nil }

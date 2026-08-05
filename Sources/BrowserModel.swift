@@ -15,10 +15,14 @@ final class BrowserModel: ObservableObject {
     private var history: [[String]] = []
     private var historyIndex = -1
     private var loadToken = UUID()
+    private var refreshTask: Task<Void, Never>?
 
     init(service: RcloneService, transfers: TransferManager) {
         self.service = service
         self.transfers = transfers
+        transfers.onComplete = { [weak self] record in
+            if record.direction == .upload { self?.refresh() }
+        }
     }
 
     var selectedItems: [RemoteItem] {
@@ -59,6 +63,7 @@ final class BrowserModel: ObservableObject {
         historyIndex = 0
         location = RemoteLocation(remote: remote, components: [])
         selection = []
+        items = []
         refresh()
     }
 
@@ -82,39 +87,49 @@ final class BrowserModel: ObservableObject {
     }
 
     func goBack() {
-        guard canGoBack, let location else { return }
-        historyIndex -= 1
-        self.location = RemoteLocation(remote: location.remote, components: history[historyIndex])
-        selection = []
-        refresh()
+        guard canGoBack else { return }
+        moveTo(historyIndex - 1)
     }
 
     func goForward() {
-        guard canGoForward, let location else { return }
-        historyIndex += 1
-        self.location = RemoteLocation(remote: location.remote, components: history[historyIndex])
+        guard canGoForward else { return }
+        moveTo(historyIndex + 1)
+    }
+
+    private func moveTo(_ index: Int) {
+        guard let remote = location?.remote, history.indices.contains(index) else { return }
+        historyIndex = index
+        location = RemoteLocation(remote: remote, components: history[index])
         selection = []
+        items = []
         refresh()
     }
 
     func refresh() {
         guard let location else { return }
+        refreshTask?.cancel()
         let token = UUID()
         loadToken = token
         isLoading = true
-        Task {
-            do {
-                let loaded = try await service.listItems(at: location)
-                guard loadToken == token, self.location == location else { return }
-                items = loaded
-                selection.formIntersection(Set(loaded.map(\.id)))
-                errorMessage = nil
-            } catch {
-                guard loadToken == token else { return }
-                errorMessage = error.localizedDescription
-            }
-            if loadToken == token { isLoading = false }
+        refreshTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.load(location, token: token)
         }
+    }
+
+    private func load(_ location: RemoteLocation, token: UUID) async {
+        do {
+            let loaded = try await service.listItems(at: location)
+            guard loadToken == token, self.location == location else { return }
+            items = loaded
+            selection.formIntersection(Set(loaded.map(\.id)))
+            errorMessage = nil
+        } catch {
+            guard loadToken == token else { return }
+            errorMessage = error.localizedDescription
+        }
+        if loadToken == token { isLoading = false }
     }
 
     func createFolder(named name: String) {
@@ -159,9 +174,7 @@ final class BrowserModel: ObservableObject {
 
     func upload(_ urls: [URL]) {
         guard let location else { return }
-        transfers.upload(urls, to: location) { [weak self] in
-            self?.refresh()
-        }
+        transfers.upload(urls, to: location)
     }
 
     func download(_ selectedItems: [RemoteItem], to directory: URL) {
@@ -178,6 +191,7 @@ final class BrowserModel: ObservableObject {
         historyIndex = history.count - 1
         self.location = RemoteLocation(remote: location.remote, components: components)
         selection = []
+        items = []
         refresh()
     }
 }

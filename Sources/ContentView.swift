@@ -32,7 +32,7 @@ struct RemoRootView: View {
                 initialName: action.initialName,
                 validate: { validateName($0, renaming: action.item) },
                 onSubmit: { name in
-                    switch action {
+                    switch action.kind {
                     case .newFolder:
                         model.createFolder(named: name)
                     case .rename(let item):
@@ -53,9 +53,9 @@ struct RemoRootView: View {
             Text(deleteMessage)
         }
         .onAppear { model.loadRemotes() }
-        .onReceive(commands.$serial.dropFirst()) { _ in
-            guard let command = commands.consume() else { return }
+        .onReceive(commands.$command.compactMap { $0 }) { command in
             handle(command)
+            commands.command = nil
         }
     }
 
@@ -127,7 +127,7 @@ struct RemoRootView: View {
                         onDownload: chooseDownloadDestination,
                         onRename: showRename,
                         onDelete: confirmDelete,
-                        onNewFolder: { namingAction = .newFolder }
+                        onNewFolder: { namingAction = NamingAction(kind: .newFolder) }
                     )
 
                     if model.isLoading && model.items.isEmpty {
@@ -201,7 +201,7 @@ struct RemoRootView: View {
             .help("Download… (⇧⌘D)")
 
             Button {
-                namingAction = .newFolder
+                namingAction = NamingAction(kind: .newFolder)
             } label: {
                 Label("New Folder", systemImage: "folder.badge.plus")
             }
@@ -262,7 +262,7 @@ struct RemoRootView: View {
             NSSound.beep()
             return
         }
-        namingAction = .rename(item)
+        namingAction = NamingAction(kind: .rename(item))
     }
 
     private func confirmDelete() {
@@ -316,7 +316,7 @@ struct RemoRootView: View {
         case .upload: chooseUploadItems()
         case .download: chooseDownloadDestination()
         case .newFolder:
-            if model.location != nil { namingAction = .newFolder } else { NSSound.beep() }
+            if model.location != nil { namingAction = NamingAction(kind: .newFolder) } else { NSSound.beep() }
         case .rename: showRename()
         case .delete: confirmDelete()
         case .cancelTransfer: model.transfers.cancelActive()
@@ -324,33 +324,27 @@ struct RemoRootView: View {
     }
 }
 
-private enum NamingAction: Identifiable {
-    case newFolder
-    case rename(RemoteItem)
-
-    var id: String {
-        switch self {
-        case .newFolder: "new-folder"
-        case .rename(let item): "rename-\(item.id)"
-        }
-    }
+private struct NamingAction: Identifiable {
+    enum Kind { case newFolder, rename(RemoteItem) }
+    let id = UUID()
+    let kind: Kind
 
     var title: String {
-        switch self {
+        switch kind {
         case .newFolder: "New Folder"
         case .rename: "Rename Item"
         }
     }
 
     var initialName: String {
-        switch self {
+        switch kind {
         case .newFolder: "untitled folder"
         case .rename(let item): item.name
         }
     }
 
     var item: RemoteItem? {
-        if case .rename(let item) = self { return item }
+        if case .rename(let item) = kind { return item }
         return nil
     }
 }
@@ -393,12 +387,7 @@ private struct NamingSheet: View {
         }
         .padding(20)
         .frame(width: 380)
-        .onAppear {
-            nameFocused = true
-            if title == "Rename Item" {
-                DispatchQueue.main.async { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
-            }
-        }
+        .onAppear { nameFocused = true }
     }
 
     private var validationError: String? { validate(name) }
