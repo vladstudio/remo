@@ -54,7 +54,27 @@ struct RemoRootView: View {
         } message: {
             Text(deleteMessage)
         }
-        .onAppear { model.loadRemotes() }
+        .sheet(item: $model.preflight) { request in
+            PreflightSheet(
+                request: request,
+                onCancel: { model.cancelPreflight() },
+                onConfirm: { model.confirmPreflight(policy: $0) }
+            )
+        }
+        .sheet(item: $model.batchSummary) { summary in
+            BatchSummarySheet(summary: summary, onDismiss: { model.dismissBatchSummary() })
+        }
+        .alert(resumeTitle, isPresented: resumePresented) {
+            Button("Discard", role: .destructive) { model.discardPersistedQueue() }
+            Button("Resume") { model.resumePersistedQueue() }
+                .keyboardShortcut(.defaultAction)
+        } message: {
+            Text(resumeMessage)
+        }
+        .onAppear {
+            model.loadRemotes()
+            model.loadPersistedQueue()
+        }
         .onReceive(commands.$command.compactMap { $0 }) { command in
             handle(command)
             commands.command = nil
@@ -154,7 +174,7 @@ struct RemoRootView: View {
                         location: model.location,
                         transfers: model.transfers,
                         onOpen: model.open,
-                        onUpload: model.upload,
+                        onUpload: model.requestUpload,
                         onDownload: chooseDownloadDestination,
                         onRename: showRename,
                         onDelete: confirmDelete,
@@ -176,10 +196,13 @@ struct RemoRootView: View {
                 }
             } else {
                 ContentUnavailableView {
-                    Label(model.remotes.isEmpty ? "No Remotes" : "Select a Remote", systemImage: "externaldrive")
+                    Label(diagnosticTitle, systemImage: "externaldrive")
                 } description: {
-                    Text(model.errorMessage ?? "Choose an existing rclone remote in the sidebar.")
+                    Text(diagnosticDescription)
                 } actions: {
+                    if let suggestion = model.startupDiagnostic?.suggestion {
+                        Text(suggestion).font(.callout).foregroundStyle(.secondary)
+                    }
                     Button("Refresh Remotes") { model.loadRemotes() }
                 }
             }
@@ -252,6 +275,13 @@ struct RemoRootView: View {
         }
     }
 
+    private var resumePresented: Binding<Bool> {
+        Binding(
+            get: { model.pendingResume != nil },
+            set: { if !$0 { model.pendingResume = nil } }
+        )
+    }
+
     private var deletePresented: Binding<Bool> {
         Binding(
             get: { pendingDelete != nil },
@@ -269,6 +299,24 @@ struct RemoRootView: View {
             return "Folders and all of their contents will be permanently deleted from the remote. This cannot be undone."
         }
         return "The selected remote items will be permanently deleted. This cannot be undone."
+    }
+
+    private var resumeTitle: String { "Resume Pending Transfers?" }
+
+    private var diagnosticTitle: String {
+        model.startupDiagnostic?.title ?? (model.remotes.isEmpty ? "No Remotes" : "Select a Remote")
+    }
+    private var diagnosticDescription: String {
+        model.startupDiagnostic?.message
+            ?? model.errorMessage
+            ?? "Choose an existing rclone remote in the sidebar."
+    }
+    private var resumeMessage: String {
+        let count = model.pendingResume?.count ?? 0
+        if count == 1 {
+            return "1 transfer from the last session was interrupted. Resume it now or discard."
+        }
+        return String(count) + " transfers from the last session were interrupted. Resume them now or discard."
     }
 
     private func validateName(_ name: String, renaming item: RemoteItem?) -> String? {
@@ -319,7 +367,7 @@ struct RemoRootView: View {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.begin { response in
-            if response == .OK { model.upload(panel.urls) }
+            if response == .OK { model.requestUpload(panel.urls) }
         }
     }
 
@@ -338,7 +386,7 @@ struct RemoRootView: View {
         panel.allowsMultipleSelection = false
         panel.begin { response in
             if response == .OK, let directory = panel.url {
-                model.download(selected, to: directory)
+                model.requestDownload(selected, to: directory)
             }
         }
     }
@@ -467,13 +515,36 @@ private struct TransferSidebarRow: View {
     var body: some View {
         HStack(spacing: 6) {
             icon
-            Text(transfer.title)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(transfer.title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if case .running = transfer.status, let metrics = metricsLine {
+                    Text(metrics)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
             Spacer(minLength: 0)
             action
         }
-        .help(transfer.status.errorMessage ?? "Click to view rclone output")
+        .help(helpText)
+    }
+
+    private var metricsLine: String? {
+        guard let speed = transfer.speed else { return nil }
+        var parts = [TransferFormat.speed(speed)]
+        if let eta = transfer.eta { parts.append(TransferFormat.eta(eta)) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var helpText: String {
+        if let reason = transfer.status.errorMessage { return reason }
+        if let bytes = transfer.bytes, let speed = transfer.speed {
+            return TransferFormat.bytes(bytes) + " at " + TransferFormat.speed(speed)
+        }
+        return "Click to view rclone output"
     }
 
     @ViewBuilder
@@ -522,6 +593,18 @@ private struct LogBody: View {
                     .font(.system(.body, design: .monospaced))
                     .lineLimit(1)
                 Spacer()
+                if let reason = record.status.errorMessage {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else if let line = metricsLine {
+                    Text(line)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
             }
             .padding(.horizontal, 12)
             .frame(height: 34)
@@ -540,6 +623,15 @@ private struct LogBody: View {
                 .onAppear { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
+    }
+
+    private var metricsLine: String? {
+        guard case .running = record.status else { return nil }
+        var parts: [String] = []
+        if let bytes = record.bytes { parts.append(TransferFormat.bytes(bytes)) }
+        if let speed = record.speed { parts.append(TransferFormat.speed(speed)) }
+        if let eta = record.eta { parts.append(TransferFormat.eta(eta)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 

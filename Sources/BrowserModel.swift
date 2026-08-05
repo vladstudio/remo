@@ -11,6 +11,10 @@ final class BrowserModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var sidebarSelection: SidebarItem?
 
+    @Published var preflight: PreflightRequest?
+    @Published var pendingResume: [PersistedTransfer]?
+    @Published var startupDiagnostic: StartupDiagnostic?
+
     let transfers: TransferManager
     private let service: RcloneService
     private var history: [[String]] = []
@@ -24,6 +28,9 @@ final class BrowserModel: ObservableObject {
         self.transfers = transfers
         transfers.onComplete = { [weak self] record in
             if record.direction == .upload { self?.refresh() }
+        }
+        transfers.onBatchComplete = { [weak self] summary in
+            self?.presentBatchSummary(summary)
         }
     }
 
@@ -48,12 +55,39 @@ final class BrowserModel: ObservableObject {
     var canGoForward: Bool { historyIndex >= 0 && historyIndex < history.count - 1 }
     var canGoUp: Bool { !(location?.components.isEmpty ?? true) }
 
+    // MARK: - Startup / remotes
+
     func loadRemotes() {
+        startupDiagnostic = nil
+        if !service.isInstalled {
+            remotes = []
+            location = nil
+            items = []
+            sidebarSelection = nil
+            startupDiagnostic = StartupDiagnostic(
+                title: "rclone not found",
+                message: "Remo needs the `rclone` command in /opt/homebrew/bin, /usr/local/bin, or your PATH.",
+                suggestion: "Install it from rclone.org or with `brew install rclone`, then choose Refresh Remotes."
+            )
+            return
+        }
+
         Task {
             do {
                 let loaded = try await service.listRemotes()
                 remotes = loaded
                 errorMessage = nil
+                if loaded.isEmpty {
+                    location = nil
+                    items = []
+                    sidebarSelection = nil
+                    startupDiagnostic = StartupDiagnostic(
+                        title: "No remotes configured",
+                        message: "rclone has no remotes to browse.",
+                        suggestion: "Run `rclone config` to add one, then choose Refresh Remotes."
+                    )
+                    return
+                }
                 if let current = location?.remote, loaded.contains(current) { return }
                 let saved = UserDefaults.standard.string(forKey: "selectedRemote")
                 if let remote = loaded.first(where: { $0 == saved }) ?? loaded.first {
@@ -68,9 +102,33 @@ final class BrowserModel: ObservableObject {
                 location = nil
                 items = []
                 sidebarSelection = nil
-                errorMessage = error.localizedDescription
+                let message = error.localizedDescription
+                let suggestion = Self.credentialsHint(for: message)
+                startupDiagnostic = StartupDiagnostic(
+                    title: "Could not read rclone configuration",
+                    message: message,
+                    suggestion: suggestion
+                )
             }
         }
+    }
+
+    /// Offer to resume transfers persisted from the previous session.
+    func loadPersistedQueue() {
+        let pending = TransferPersistence.load()
+        guard !pending.isEmpty else { return }
+        pendingResume = pending
+    }
+
+    func resumePersistedQueue() {
+        if let pending = pendingResume { transfers.restore(pending) }
+        pendingResume = nil
+        TransferPersistence.clear()
+    }
+
+    func discardPersistedQueue() {
+        pendingResume = nil
+        TransferPersistence.clear()
     }
 
     func selectRemote(_ remote: String) {
@@ -150,9 +208,16 @@ final class BrowserModel: ObservableObject {
             items = loaded
             selection.formIntersection(Set(loaded.map(\.id)))
             errorMessage = nil
+            startupDiagnostic = nil
         } catch {
             guard loadToken == token else { return }
-            errorMessage = error.localizedDescription
+            let message = error.localizedDescription
+            errorMessage = message
+            startupDiagnostic = StartupDiagnostic(
+                title: "Could not list “\(location.displayPath)”",
+                message: message,
+                suggestion: Self.credentialsHint(for: message)
+            )
         }
         if loadToken == token { isLoading = false }
     }
@@ -197,14 +262,134 @@ final class BrowserModel: ObservableObject {
         }
     }
 
-    func upload(_ urls: [URL]) {
-        guard let location else { return }
-        transfers.upload(urls, to: location)
+    // MARK: - Transfers (preflight)
+
+    var defaultConflictPolicy: ConflictPolicy {
+        get {
+            ConflictPolicy(rawValue: UserDefaults.standard.string(forKey: "conflictPolicy") ?? "") ?? .ask
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "conflictPolicy") }
     }
 
-    func download(_ selectedItems: [RemoteItem], to directory: URL) {
+    func requestUpload(_ urls: [URL]) {
+        guard let location else { return }
+        let plan = buildUploadPlan(urls: urls, to: location)
+        guard !plan.isEmpty else { return }
+        if plan.count == 1, !plan[0].hasConflict {
+            transfers.enqueuePlan(plan, policy: defaultConflictPolicy)
+            return
+        }
+        preflight = PreflightRequest(
+            plan: plan,
+            destinationLabel: location.displayPath,
+            defaultPolicy: defaultConflictPolicy
+        )
+    }
+
+    func requestDownload(_ selectedItems: [RemoteItem], to directory: URL) {
         guard let location, !selectedItems.isEmpty else { return }
-        transfers.download(selectedItems, from: location, to: directory)
+        let plan = buildDownloadPlan(items: selectedItems, from: location, to: directory)
+        guard !plan.isEmpty else { return }
+        if plan.count == 1, !plan[0].hasConflict {
+            transfers.enqueuePlan(plan, policy: defaultConflictPolicy)
+            return
+        }
+        preflight = PreflightRequest(
+            plan: plan,
+            destinationLabel: directory.path,
+            defaultPolicy: defaultConflictPolicy
+        )
+    }
+
+    func confirmPreflight(policy: ConflictPolicy) {
+        guard let request = preflight else { return }
+        defaultConflictPolicy = policy
+        transfers.enqueuePlan(request.plan, policy: policy)
+        preflight = nil
+    }
+
+    func cancelPreflight() {
+        preflight = nil
+    }
+
+    private func buildUploadPlan(urls: [URL], to location: RemoteLocation) -> [PlannedTransfer] {
+        let destByName: [String: RemoteItem] = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0) })
+        var plan: [PlannedTransfer] = []
+        for url in urls {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+            let name = url.lastPathComponent
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value
+            let modTime = attrs?[.modificationDate] as? Date
+            let dest = destByName[name]
+            plan.append(PlannedTransfer(
+                title: name,
+                direction: .upload,
+                sourcePath: url.path,
+                destinationPath: location.appending(name).target,
+                isDirectory: isDirectory.boolValue,
+                size: size,
+                modTime: modTime,
+                destinationExists: dest != nil,
+                destinationSize: dest?.size,
+                destinationModTime: dest?.modTime
+            ))
+        }
+        return plan
+    }
+
+    private func buildDownloadPlan(items: [RemoteItem], from location: RemoteLocation, to directory: URL) -> [PlannedTransfer] {
+        var plan: [PlannedTransfer] = []
+        for item in items {
+            let destURL = directory.appendingPathComponent(item.name)
+            var destExists = false
+            var destSize: Int64?
+            var destModTime: Date?
+            if FileManager.default.fileExists(atPath: destURL.path) {
+                destExists = true
+                let attrs = try? FileManager.default.attributesOfItem(atPath: destURL.path)
+                destSize = (attrs?[.size] as? NSNumber)?.int64Value
+                destModTime = attrs?[.modificationDate] as? Date
+            }
+            let source = location.appending(item.name).target
+            plan.append(PlannedTransfer(
+                title: item.name,
+                direction: .download,
+                sourcePath: source,
+                destinationPath: destURL.path,
+                isDirectory: item.isDirectory,
+                size: item.size < 0 ? nil : item.size,
+                modTime: item.modTime,
+                destinationExists: destExists,
+                destinationSize: destSize,
+                destinationModTime: destModTime
+            ))
+        }
+        return plan
+    }
+
+    // MARK: - Batch summary
+
+    @Published var batchSummary: BatchSummary?
+
+    private func presentBatchSummary(_ summary: BatchSummary) {
+        batchSummary = summary
+    }
+
+    func dismissBatchSummary() {
+        batchSummary = nil
+    }
+
+    // MARK: - Diagnostics helpers
+
+    private static func credentialsHint(for message: String) -> String? {
+        let lower = message.lowercased()
+        let keywords = ["expired", "token", "credential", "unauthorized", "auth", "permission", "forbidden", "oauth"]
+        guard keywords.contains(where: { lower.contains($0) }) || message.contains("401") || message.contains("403") else {
+            return "Check that the remote is reachable and try again."
+        }
+        return "Credentials may have expired. Re-authorize the remote with `rclone config`."
     }
 
     private func navigate(to components: [String]) {

@@ -82,3 +82,92 @@ enum SidebarItem: Hashable {
     case remote(String)
     case transfer(UUID)
 }
+
+enum ConflictPolicy: String, CaseIterable, Codable {
+    case ask, overwrite, skip, rename, compare
+
+    var displayName: String {
+        switch self {
+        case .ask: "Ask"
+        case .overwrite: "Overwrite"
+        case .skip: "Skip"
+        case .rename: "Rename"
+        case .compare: "Compare size & date"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .ask: "Ask at the preflight dialog."
+        case .overwrite: "Replace existing files at the destination."
+        case .skip: "Leave existing files untouched."
+        case .rename: "Copy with a new name when a name already exists."
+        case .compare: "Transfer only when size or date differs; otherwise skip."
+        }
+    }
+
+    /// rclone flag implementing the transfer semantics. `rename`/`ask` carry no flag:
+    /// rename is resolved into a non-conflicting destination, ask is resolved at preflight.
+    var rcloneFlag: String? {
+        switch self {
+        case .overwrite: "--ignore-times"
+        case .skip: "--ignore-existing"
+        case .compare, .rename, .ask: nil
+        }
+    }
+}
+
+struct PlannedTransfer: Identifiable {
+    let id = UUID()
+    let title: String
+    let direction: TransferDirection
+    /// Source path in rclone argument order (local path for uploads, remote target for downloads).
+    let sourcePath: String
+    /// Destination path in rclone argument order (remote target for uploads, local path for downloads).
+    var destinationPath: String
+    let isDirectory: Bool
+    let size: Int64?
+    let modTime: Date?
+    let destinationExists: Bool
+    let destinationSize: Int64?
+    let destinationModTime: Date?
+
+    var hasConflict: Bool { destinationExists }
+}
+
+struct TransferStats: Equatable {
+    let progress: Double?
+    let bytes: Int64?
+    let speed: Double?      // bytes per second
+    let eta: TimeInterval?  // seconds
+}
+
+struct BatchSummary: Identifiable {
+    let id = UUID()
+    let direction: TransferDirection
+    let total: Int
+    let completed: Int
+    let failed: Int
+    let skipped: Int
+    let failures: [(title: String, reason: String)]
+}
+
+struct PersistedTransfer: Codable {
+    let title: String
+    let direction: String
+    let arguments: [String]
+}
+
+struct StartupDiagnostic: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let suggestion: String?
+}
+
+struct PreflightRequest: Identifiable {
+    let id = UUID()
+    let plan: [PlannedTransfer]
+    let destinationLabel: String
+    let defaultPolicy: ConflictPolicy
+}

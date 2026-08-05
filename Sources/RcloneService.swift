@@ -12,6 +12,8 @@ final class RcloneService: Sendable {
         executableURL = Self.findRclone()
     }
 
+    var isInstalled: Bool { executableURL != nil }
+
     func listRemotes() async throws -> [String] {
         let data = try await run(["listremotes"])
         return String(decoding: data, as: UTF8.self)
@@ -50,7 +52,7 @@ final class RcloneService: Sendable {
     func transfer(
         arguments: [String],
         onProcess: @escaping (Process) -> Void,
-        onProgress: @escaping (Double?) -> Void,
+        onStats: @escaping (TransferStats) -> Void,
         onLog: @escaping (String) -> Void
     ) async throws {
         _ = try await run(
@@ -68,15 +70,28 @@ final class RcloneService: Sendable {
                         onLog(msg.trimmingCharacters(in: .whitespacesAndNewlines))
                     }
                     if let stats = json["stats"] as? [String: Any] {
-                        let bytes = (stats["bytes"] as? NSNumber)?.doubleValue ?? 0
-                        let total = (stats["totalBytes"] as? NSNumber)?.doubleValue ?? 0
-                        onProgress(total > 0 ? min(1, bytes / total) : nil)
+                        onStats(Self.parseStats(stats))
                     }
                 } else {
                     onLog(line)
                 }
             }
         )
+    }
+
+    private static func parseStats(_ stats: [String: Any]) -> TransferStats {
+        let bytes = (stats["bytes"] as? NSNumber)?.int64Value
+        let total = (stats["totalBytes"] as? NSNumber)?.int64Value ?? 0
+        let progress: Double? = {
+            guard total > 0, let bytes else { return nil }
+            return min(1, Double(bytes) / Double(total))
+        }()
+        let speed = (stats["speed"] as? NSNumber)?.doubleValue
+        let eta: TimeInterval? = {
+            guard let n = stats["eta"] as? NSNumber, n.doubleValue > 0 else { return nil }
+            return n.doubleValue
+        }()
+        return TransferStats(progress: progress, bytes: bytes, speed: speed, eta: eta)
     }
 
     private func run(
