@@ -1,6 +1,6 @@
 import Foundation
 
-struct RemoteLocation: Hashable {
+struct RemoteLocation: Hashable, Codable {
     let remote: String
     var components: [String]
 
@@ -85,8 +85,15 @@ enum TransferStatus: Equatable {
     }
 }
 
+enum RemoteSortKey: String, Codable {
+    case name
+    case size
+    case modified
+}
+
 enum SidebarItem: Hashable {
     case remote(String)
+    case location(RemoteLocation)
     case transfer(UUID)
 }
 

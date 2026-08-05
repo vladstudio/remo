@@ -12,7 +12,11 @@ struct BrowserTable: NSViewRepresentable {
     let onDownload: () -> Void
     let onRename: () -> Void
     let onDelete: () -> Void
+    let onCopyPaths: () -> Void
     let onNewFolder: () -> Void
+    let sortKey: RemoteSortKey
+    let sortAscending: Bool
+    let onSort: (RemoteSortKey, Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -34,7 +38,8 @@ struct BrowserTable: NSViewRepresentable {
         let name = NSTableColumn(identifier: .name)
         name.title = "Name"
         name.minWidth = 180
-        name.width = 220
+        name.width = savedWidth(for: .name, default: 220)
+        name.sortDescriptorPrototype = NSSortDescriptor(key: RemoteSortKey.name.rawValue, ascending: true)
         table.addTableColumn(name)
 
         let size = NSTableColumn(identifier: .size)
@@ -42,14 +47,17 @@ struct BrowserTable: NSViewRepresentable {
         size.headerCell.alignment = .right
         size.minWidth = 80
         size.maxWidth = 130
-        size.width = 100
+        size.width = savedWidth(for: .size, default: 100)
+        size.sortDescriptorPrototype = NSSortDescriptor(key: RemoteSortKey.size.rawValue, ascending: true)
         table.addTableColumn(size)
 
         let modified = NSTableColumn(identifier: .modified)
         modified.title = "Modified"
         modified.minWidth = 150
-        modified.width = 180
+        modified.width = savedWidth(for: .modified, default: 180)
+        modified.sortDescriptorPrototype = NSSortDescriptor(key: RemoteSortKey.modified.rawValue, ascending: true)
         table.addTableColumn(modified)
+        table.sortDescriptors = [NSSortDescriptor(key: sortKey.rawValue, ascending: sortAscending)]
 
         let scrollView = NSScrollView()
         scrollView.documentView = table
@@ -64,6 +72,10 @@ struct BrowserTable: NSViewRepresentable {
         guard let table = scrollView.documentView as? NSTableView else { return }
         context.coordinator.parent = self
         context.coordinator.promiseDelegates.removeAll { $0.done }
+        let sortDescriptor = NSSortDescriptor(key: sortKey.rawValue, ascending: sortAscending)
+        if table.sortDescriptors.first?.key != sortDescriptor.key || table.sortDescriptors.first?.ascending != sortDescriptor.ascending {
+            table.sortDescriptors = [sortDescriptor]
+        }
         if context.coordinator.items != items {
             context.coordinator.items = items
             table.reloadData()
@@ -205,6 +217,7 @@ struct BrowserTable: NSViewRepresentable {
             menu.delegate = self
             menu.addItem(withTitle: "Open", action: #selector(openSelection), keyEquivalent: "")
             menu.addItem(withTitle: "Download…", action: #selector(downloadSelection), keyEquivalent: "")
+            menu.addItem(withTitle: "Copy Paths", action: #selector(copyPaths), keyEquivalent: "")
             menu.addItem(.separator())
             menu.addItem(withTitle: "Rename…", action: #selector(renameSelection), keyEquivalent: "")
             menu.addItem(withTitle: "New Folder…", action: #selector(newFolder), keyEquivalent: "")
@@ -217,6 +230,7 @@ struct BrowserTable: NSViewRepresentable {
             let count = selectedIDs.count
             menu.item(withTitle: "Open")?.isEnabled = count == 1 && selectedItem?.isDirectory == true
             menu.item(withTitle: "Download…")?.isEnabled = count > 0
+            menu.item(withTitle: "Copy Paths")?.isEnabled = count > 0
             menu.item(withTitle: "Rename…")?.isEnabled = count == 1
             menu.item(withTitle: "Delete…")?.isEnabled = count > 0
         }
@@ -227,6 +241,7 @@ struct BrowserTable: NSViewRepresentable {
         }
 
         @objc private func downloadSelection() { syncSelection(); parent.onDownload() }
+        @objc private func copyPaths() { syncSelection(); parent.onCopyPaths() }
         @objc private func renameSelection() { syncSelection(); parent.onRename() }
         @objc private func deleteSelection() { syncSelection(); parent.onDelete() }
         @objc private func newFolder() { parent.onNewFolder() }
@@ -240,6 +255,17 @@ struct BrowserTable: NSViewRepresentable {
             return items.first { $0.id == id }
         }
 
+        func tableViewColumnDidResize(_ notification: Notification) {
+            guard let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn else { return }
+            UserDefaults.standard.set(column.width, forKey: "remo.columnWidth.\(column.identifier.rawValue)")
+        }
+
+        func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+            guard let descriptor = tableView.sortDescriptors.first,
+                  let key = descriptor.key.flatMap(RemoteSortKey.init(rawValue:)) else { return }
+            parent.onSort(key, descriptor.ascending)
+        }
+
         private static let dateFormatter: DateFormatter = {
             let formatter = DateFormatter()
             formatter.dateStyle = .medium
@@ -247,6 +273,11 @@ struct BrowserTable: NSViewRepresentable {
             return formatter
         }()
     }
+}
+
+private func savedWidth(for key: RemoteSortKey, default value: CGFloat) -> CGFloat {
+    let stored = UserDefaults.standard.double(forKey: "remo.columnWidth.\(key.rawValue)")
+    return stored > 0 ? stored : value
 }
 
 private final class DropTableView: NSTableView {

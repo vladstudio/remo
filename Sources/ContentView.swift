@@ -10,6 +10,8 @@ struct RemoRootView: View {
     @State private var namingAction: NamingAction?
     @State private var pendingDelete: [RemoteItem]?
     @State private var copiedPath = false
+    @State private var addressText = ""
+    @State private var showInspector = false
 
     init() {
         let service = RcloneService()
@@ -26,6 +28,11 @@ struct RemoRootView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
+        .searchable(
+            text: Binding(get: { model.filterText }, set: { model.updateFilter($0) }),
+            placement: .toolbar,
+            prompt: "Search this folder"
+        )
         .frame(minWidth: 720, minHeight: 460)
         .toolbar { toolbar }
         .sheet(item: $namingAction) { action in
@@ -75,6 +82,9 @@ struct RemoRootView: View {
             model.loadRemotes()
             model.loadPersistedQueue()
         }
+        .onChange(of: model.location) { _, location in
+            addressText = location?.displayPath ?? ""
+        }
         .onReceive(commands.$command.compactMap { $0 }) { command in
             handle(command)
             commands.command = nil
@@ -88,6 +98,30 @@ struct RemoRootView: View {
                     ForEach(model.remotes, id: \.self) { remote in
                         Label(remote.dropLastColon, systemImage: "externaldrive.connected.to.line.below")
                             .tag(SidebarItem.remote(remote))
+                    }
+                }
+                if !model.favorites.isEmpty {
+                    Section("Favorites") {
+                        ForEach(model.favorites, id: \.self) { location in
+                            Label(location.displayPath, systemImage: "star.fill")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .tag(SidebarItem.location(location))
+                                .contextMenu {
+                                    Button("Remove Favorite") { model.removeFavorite(location) }
+                                }
+                        }
+                    }
+                }
+                let recentLocations = model.recentLocations.filter { !model.favorites.contains($0) }
+                if !recentLocations.isEmpty {
+                    Section("Recent") {
+                        ForEach(recentLocations, id: \.self) { location in
+                            Label(location.displayPath, systemImage: "clock")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .tag(SidebarItem.location(location))
+                        }
                     }
                 }
                 if !transfers.transfers.isEmpty {
@@ -143,18 +177,31 @@ struct RemoRootView: View {
                 }
             } else if let location = model.location {
                 HStack(spacing: 8) {
-                    Image(systemName: copiedPath ? "checkmark.circle.fill" : "network")
-                        .foregroundStyle(copiedPath ? .green : .secondary)
-                    Text(copiedPath ? "Copied" : location.displayPath)
+                    Image(systemName: "network")
+                        .foregroundStyle(.secondary)
+                    TextField("Remote path", text: $addressText)
                         .font(.system(.body, design: .monospaced))
+                        .textFieldStyle(.plain)
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                        .accessibilityLabel("Current remote path: \(location.displayPath)")
-                    Spacer()
+                        .onSubmit { model.navigateToAddress(addressText) }
+                        .accessibilityLabel("Remote path")
+                    Button {
+                        copyPath(location.displayPath)
+                    } label: {
+                        Image(systemName: copiedPath ? "checkmark.circle.fill" : "doc.on.doc")
+                            .foregroundStyle(copiedPath ? .green : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy remote path")
+                    Button {
+                        model.toggleFavorite()
+                    } label: {
+                        Image(systemName: model.isFavorite(location) ? "star.fill" : "star")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(model.isFavorite(location) ? .yellow : .secondary)
+                    .help(model.isFavorite(location) ? "Remove Favorite" : "Add Favorite")
                 }
-                .contentShape(Rectangle())
-                .onTapGesture { copyPath(location.displayPath) }
-                .help("Click to copy path")
                 .padding(.horizontal, 12)
                 .frame(height: 34)
                 .background(.bar)
@@ -169,7 +216,7 @@ struct RemoRootView: View {
 
                 ZStack {
                     BrowserTable(
-                        items: model.items,
+                        items: model.displayedItems,
                         selection: $model.selection,
                         location: model.location,
                         transfers: model.transfers,
@@ -178,7 +225,11 @@ struct RemoRootView: View {
                         onDownload: chooseDownloadDestination,
                         onRename: showRename,
                         onDelete: confirmDelete,
-                        onNewFolder: { namingAction = NamingAction(kind: .newFolder) }
+                        onCopyPaths: copySelectedPaths,
+                        onNewFolder: { namingAction = NamingAction(kind: .newFolder) },
+                        sortKey: model.sortKey,
+                        sortAscending: model.sortAscending,
+                        onSort: model.setSort
                     )
 
                     if model.isLoading && model.items.isEmpty {
@@ -207,6 +258,15 @@ struct RemoRootView: View {
                 }
             }
 
+        }
+        .inspector(isPresented: $showInspector) {
+            ItemInspector(
+                items: model.selectedItems,
+                location: model.location,
+                onCopyPaths: copySelectedPaths,
+                onDownload: chooseDownloadDestination,
+                onDelete: confirmDelete
+            )
         }
     }
 
@@ -251,6 +311,19 @@ struct RemoRootView: View {
             }
             .disabled(model.selectedItems.isEmpty)
             .help("Download… (⇧⌘D)")
+
+            Button(action: copySelectedPaths) {
+                Label("Copy Paths", systemImage: "doc.on.doc")
+            }
+            .disabled(model.selectedItems.isEmpty)
+            .help("Copy selected remote paths")
+
+            Button {
+                showInspector.toggle()
+            } label: {
+                Label("Inspector", systemImage: "sidebar.trailing")
+            }
+            .help("Show Inspector")
 
             Button {
                 namingAction = NamingAction(kind: .newFolder)
@@ -356,6 +429,15 @@ struct RemoRootView: View {
         NSPasteboard.general.setString(path, forType: .string)
         withAnimation { copiedPath = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { copiedPath = false } }
+    }
+
+    private func copySelectedPaths() {
+        guard let location = model.location, !model.selectedItems.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        let paths = model.selectedItems.map { location.appending($0.name).displayPath }
+        copyPath(paths.joined(separator: "\n"))
     }
 
     private func chooseUploadItems() {

@@ -7,6 +7,11 @@ final class BrowserModel: ObservableObject {
     @Published private(set) var location: RemoteLocation?
     @Published private(set) var items: [RemoteItem] = []
     @Published var selection: Set<RemoteItem.ID> = []
+    @Published var filterText = ""
+    @Published private(set) var favorites: [RemoteLocation] = []
+    @Published private(set) var recentLocations: [RemoteLocation] = []
+    @Published private(set) var sortKey: RemoteSortKey
+    @Published private(set) var sortAscending: Bool
     @Published private(set) var isLoading = false
     @Published var errorMessage: String?
     @Published var sidebarSelection: SidebarItem?
@@ -26,6 +31,12 @@ final class BrowserModel: ObservableObject {
     init(service: RcloneService, transfers: TransferManager) {
         self.service = service
         self.transfers = transfers
+        let navigationState = NavigationPersistence.load()
+        favorites = navigationState.favorites
+        recentLocations = navigationState.recents
+        remotePaths = navigationState.lastLocations
+        sortKey = RemoteSortKey(rawValue: UserDefaults.standard.string(forKey: "sortKey") ?? "") ?? .name
+        sortAscending = UserDefaults.standard.object(forKey: "sortAscending") as? Bool ?? true
         transfers.onComplete = { [weak self] record in
             if record.direction == .upload { self?.refresh() }
         }
@@ -35,9 +46,70 @@ final class BrowserModel: ObservableObject {
         items.filter { selection.contains($0.id) }
     }
 
+    var displayedItems: [RemoteItem] {
+        let query = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = query.isEmpty
+            ? items
+            : items.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        return filtered.sorted { lhs, rhs in
+            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+            switch sortKey {
+            case .name:
+                let result = lhs.name.localizedStandardCompare(rhs.name)
+                if result != .orderedSame { return sortAscending ? result == .orderedAscending : result == .orderedDescending }
+            case .size:
+                if lhs.size != rhs.size {
+                    if lhs.size < 0 { return false }
+                    if rhs.size < 0 { return true }
+                    return sortAscending ? lhs.size < rhs.size : lhs.size > rhs.size
+                }
+            case .modified:
+                if lhs.modTime != rhs.modTime {
+                    if lhs.modTime == nil { return false }
+                    if rhs.modTime == nil { return true }
+                    return sortAscending ? lhs.modTime! < rhs.modTime! : lhs.modTime! > rhs.modTime!
+                }
+            }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
     var isBrowsing: Bool {
-        if case .remote = sidebarSelection { return true }
-        return false
+        switch sidebarSelection {
+        case .remote(_), .location(_): true
+        default: false
+        }
+    }
+
+    func updateFilter(_ text: String) {
+        filterText = text
+        selection.formIntersection(Set(displayedItems.map(\.id)))
+    }
+
+    func setSort(_ key: RemoteSortKey, ascending: Bool) {
+        sortKey = key
+        sortAscending = ascending
+        UserDefaults.standard.set(key.rawValue, forKey: "sortKey")
+        UserDefaults.standard.set(ascending, forKey: "sortAscending")
+    }
+
+    func toggleFavorite() {
+        guard let location else { return }
+        if let index = favorites.firstIndex(of: location) {
+            favorites.remove(at: index)
+        } else {
+            favorites.insert(location, at: 0)
+        }
+        saveNavigationState()
+    }
+
+    func removeFavorite(_ location: RemoteLocation) {
+        favorites.removeAll { $0 == location }
+        saveNavigationState()
+    }
+
+    func isFavorite(_ location: RemoteLocation) -> Bool {
+        favorites.contains(location)
     }
 
     func clearFinished() {
@@ -73,6 +145,10 @@ final class BrowserModel: ObservableObject {
             do {
                 let loaded = try await service.listRemotes()
                 remotes = loaded
+                favorites.removeAll { !loaded.contains($0.remote) }
+                recentLocations.removeAll { !loaded.contains($0.remote) }
+                remotePaths = remotePaths.filter { loaded.contains($0.key) }
+                saveNavigationState()
                 errorMessage = nil
                 if loaded.isEmpty {
                     location = nil
@@ -130,21 +206,56 @@ final class BrowserModel: ObservableObject {
 
     func selectRemote(_ remote: String) {
         guard remotes.contains(remote) else { return }
-        if location?.remote == remote { return }
+        if location?.remote == remote {
+            if location?.components.isEmpty == true {
+                sidebarSelection = .remote(remote)
+            } else {
+                navigate(to: [])
+            }
+            return
+        }
         if let current = location { remotePaths[current.remote] = current.components }
         UserDefaults.standard.set(remote, forKey: "selectedRemote")
         let components = remotePaths[remote] ?? []
         history = [components]
         historyIndex = 0
-        location = RemoteLocation(remote: remote, components: components)
+        let next = RemoteLocation(remote: remote, components: components)
+        location = next
+        sidebarSelection = .remote(remote)
+        recordRecent(next)
         selection = []
         items = []
+        saveNavigationState()
+        refresh()
+    }
+
+    func selectLocation(_ target: RemoteLocation) {
+        guard remotes.contains(target.remote) else { return }
+        if location?.remote == target.remote {
+            navigate(to: target.components)
+            sidebarSelection = .location(target)
+            return
+        }
+        if let current = location { remotePaths[current.remote] = current.components }
+        UserDefaults.standard.set(target.remote, forKey: "selectedRemote")
+        remotePaths[target.remote] = target.components
+        history = [target.components]
+        historyIndex = 0
+        location = target
+        sidebarSelection = .location(target)
+        recordRecent(target)
+        selection = []
+        items = []
+        saveNavigationState()
         refresh()
     }
 
     func select(_ item: SidebarItem) {
-        sidebarSelection = item
-        if case .remote(let remote) = item { selectRemote(remote) }
+        switch item {
+        case .remote(let remote): selectRemote(remote)
+        case .location(let location): selectLocation(location)
+        case .transfer: sidebarSelection = item
+        }
     }
 
     func openSelected() {
@@ -179,10 +290,29 @@ final class BrowserModel: ObservableObject {
     private func moveTo(_ index: Int) {
         guard let remote = location?.remote, history.indices.contains(index) else { return }
         historyIndex = index
-        location = RemoteLocation(remote: remote, components: history[index])
+        let next = RemoteLocation(remote: remote, components: history[index])
+        location = next
+        remotePaths[remote] = next.components
+        recordRecent(next)
         selection = []
         items = []
+        saveNavigationState()
         refresh()
+    }
+
+    func navigateToAddress(_ address: String) {
+        let input = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let remote = remotes.sorted(by: { $0.count > $1.count }).first(where: { input.hasPrefix($0) }) else {
+            errorMessage = "Enter a path beginning with a configured remote, such as remote:/folder."
+            return
+        }
+        let suffix = String(input.dropFirst(remote.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let components = suffix.isEmpty ? [] : suffix.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !components.contains(where: { $0 == "." || $0 == ".." }) else {
+            errorMessage = "Remote paths cannot contain “.” or “..” components."
+            return
+        }
+        selectLocation(RemoteLocation(remote: remote, components: components))
     }
 
     func refresh() {
@@ -381,9 +511,28 @@ final class BrowserModel: ObservableObject {
         }
         history.append(components)
         historyIndex = history.count - 1
-        self.location = RemoteLocation(remote: location.remote, components: components)
+        let next = RemoteLocation(remote: location.remote, components: components)
+        self.location = next
+        remotePaths[next.remote] = next.components
+        recordRecent(next)
+        sidebarSelection = .remote(next.remote)
         selection = []
         items = []
+        saveNavigationState()
         refresh()
+    }
+
+    private func recordRecent(_ location: RemoteLocation) {
+        recentLocations.removeAll { $0 == location }
+        recentLocations.insert(location, at: 0)
+        if recentLocations.count > 20 { recentLocations.removeLast(recentLocations.count - 20) }
+    }
+
+    private func saveNavigationState() {
+        NavigationPersistence.save(NavigationState(
+            favorites: favorites,
+            recents: recentLocations,
+            lastLocations: remotePaths
+        ))
     }
 }
