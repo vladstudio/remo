@@ -117,7 +117,6 @@ struct PreflightSheet: View {
 struct BatchSummarySheet: View {
     @Environment(\.dismiss) private var dismiss
     let summary: BatchSummary
-    let onDismiss: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -158,7 +157,6 @@ struct BatchSummarySheet: View {
             HStack {
                 Spacer()
                 Button("Done") {
-                    onDismiss()
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)

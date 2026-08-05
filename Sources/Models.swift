@@ -76,6 +76,13 @@ enum TransferStatus: Equatable {
     case completed
     case failed(String)
     case cancelled
+
+    var isTerminal: Bool {
+        switch self {
+        case .completed, .failed, .cancelled: true
+        default: false
+        }
+    }
 }
 
 enum SidebarItem: Hashable {
@@ -127,10 +134,7 @@ struct PlannedTransfer: Identifiable {
     var destinationPath: String
     let isDirectory: Bool
     let size: Int64?
-    let modTime: Date?
     let destinationExists: Bool
-    let destinationSize: Int64?
-    let destinationModTime: Date?
 
     var hasConflict: Bool { destinationExists }
 }

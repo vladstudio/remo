@@ -32,30 +32,24 @@ final class TransferRecord: ObservableObject, Identifiable {
 }
 
 @MainActor
-private struct BatchState {
+private struct BatchMeta {
     let direction: TransferDirection
-    var total: Int
-    var skipped: Int
-    var pending: Set<UUID>
-    var completed: Int = 0
-    var failed: Int = 0
-    var failures: [(title: String, reason: String)] = []
+    let total: Int
+    let skipped: Int
 }
 
 @MainActor
 final class TransferManager: ObservableObject {
     @Published private(set) var transfers: [TransferRecord] = []
+    @Published var batchSummary: BatchSummary?
     private let service: RcloneService
     private var running: TransferRecord?
-    private var batches: [UUID: BatchState] = [:]
+    private var batches: [UUID: BatchMeta] = [:]
     var onComplete: ((TransferRecord) -> Void)?
-    var onBatchComplete: ((BatchSummary) -> Void)?
 
     init(service: RcloneService) {
         self.service = service
     }
-
-    var activeTransfer: TransferRecord? { running }
 
     /// Transfers that should be persisted across launches: queued or interrupted (running).
     var pendingForPersistence: [PersistedTransfer] {
@@ -79,23 +73,16 @@ final class TransferManager: ObservableObject {
     @discardableResult
     func enqueuePlan(_ plan: [PlannedTransfer], policy: ConflictPolicy) -> UUID? {
         guard !plan.isEmpty else { return nil }
-        let resolved = resolve(plan: plan, policy: policy)
+        let batchID = UUID()
+        let resolved = resolve(plan: plan, policy: policy, batchID: batchID)
         guard !resolved.records.isEmpty || resolved.skipped > 0 else { return nil }
 
-        let batchID = UUID()
-        var state = BatchState(
+        batches[batchID] = BatchMeta(
             direction: plan.first?.direction ?? .upload,
             total: plan.count,
-            skipped: resolved.skipped,
-            pending: []
+            skipped: resolved.skipped
         )
-
-        for record in resolved.records {
-            record.batchID = batchID
-            state.pending.insert(record.id)
-            transfers.append(record)
-        }
-        batches[batchID] = state
+        for record in resolved.records { transfers.append(record) }
 
         startNextIfNeeded()
         persist()
@@ -107,7 +94,7 @@ final class TransferManager: ObservableObject {
         let skipped: Int
     }
 
-    private func resolve(plan: [PlannedTransfer], policy: ConflictPolicy) -> ResolvedPlan {
+    private func resolve(plan: [PlannedTransfer], policy: ConflictPolicy, batchID: UUID) -> ResolvedPlan {
         var usedNames = Set(plan.map { Self.lastName(of: $0.destinationPath) })
         var records: [TransferRecord] = []
         var skipped = 0
@@ -133,28 +120,13 @@ final class TransferManager: ObservableObject {
                 title: item.title,
                 direction: item.direction,
                 arguments: arguments,
-                batchID: nil
+                batchID: batchID
             ))
         }
         return ResolvedPlan(records: records, skipped: skipped)
     }
 
-    /// Single non-batch enqueue, used by Finder file-promise downloads (drag to Finder).
-    func enqueueSingle(
-        title: String,
-        direction: TransferDirection,
-        arguments: [String],
-        completion: ((Error?) -> Void)? = nil
-    ) {
-        enqueue(TransferRecord(
-            title: title,
-            direction: direction,
-            arguments: arguments,
-            completion: completion
-        ))
-    }
-
-    /// Legacy single-file download entry point used by file promises.
+    /// Single non-batch download entry point used by Finder file promises.
     func download(
         _ item: RemoteItem,
         from location: RemoteLocation,
@@ -165,7 +137,12 @@ final class TransferManager: ObservableObject {
         let arguments = item.isDirectory
             ? ["copy", source, destinationURL.path]
             : ["copyto", source, destinationURL.path]
-        enqueueSingle(title: item.name, direction: .download, arguments: arguments, completion: completion)
+        enqueue(TransferRecord(
+            title: item.name,
+            direction: .download,
+            arguments: arguments,
+            completion: completion
+        ))
     }
 
     func cancel(_ transfer: TransferRecord) {
@@ -211,7 +188,7 @@ final class TransferManager: ObservableObject {
     // MARK: - Persistence
 
     private func persist() {
-        Task { @MainActor in TransferPersistence.save(self.pendingForPersistence) }
+        TransferPersistence.save(pendingForPersistence)
     }
 
     /// Re-enqueue transfers persisted from a previous session.
@@ -293,34 +270,31 @@ final class TransferManager: ObservableObject {
         }
     }
 
+    /// Derive a batch summary from the transfers array when its last record goes terminal.
+    /// The `transfers` array + each record's `status` are the single source of truth.
     private func recordTerminal(_ record: TransferRecord) {
-        guard let batchID = record.batchID, var state = batches[batchID] else { return }
-        state.pending.remove(record.id)
-        switch record.status {
-        case .completed: state.completed += 1
-        case .failed(let reason): state.failed += 1
-            state.failures.append((record.title, reason))
-        case .cancelled: state.completed += 1  // cancelled counts as not-failed
-        default: break
-        }
-        if state.pending.isEmpty {
-            batches.removeValue(forKey: batchID)
-            let summary = BatchSummary(
-                direction: state.direction,
-                total: state.total,
-                completed: state.completed,
-                failed: state.failed,
-                skipped: state.skipped,
-                failures: state.failures
-            )
-            // Only surface a summary for real batches or batches with skipped items.
-            if state.total > 1 || state.skipped > 0 {
-                onBatchComplete?(summary)
-            }
-        } else {
-            batches[batchID] = state
-        }
         persist()
+        guard let batchID = record.batchID else { return }
+        let batchRecords = transfers.filter { $0.batchID == batchID }
+        guard batchRecords.allSatisfy({ $0.status.isTerminal }) else { return }
+
+        let meta = batches.removeValue(forKey: batchID)
+            ?? BatchMeta(direction: record.direction, total: batchRecords.count, skipped: 0)
+        let completed = batchRecords.filter { $0.status == .completed }.count
+        let failures = batchRecords.compactMap { record -> (String, String)? in
+            if case .failed(let reason) = record.status { return (record.title, reason) }
+            return nil
+        }
+        // Only surface a summary for real batches or batches with skipped items.
+        guard meta.total > 1 || meta.skipped > 0 else { return }
+        batchSummary = BatchSummary(
+            direction: meta.direction,
+            total: meta.total,
+            completed: completed,
+            failed: failures.count,
+            skipped: meta.skipped,
+            failures: failures
+        )
     }
 
     // MARK: - Path helpers

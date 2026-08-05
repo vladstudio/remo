@@ -9,7 +9,6 @@ enum TransferPersistence {
 
     private static var queueURL: URL { directoryURL.appendingPathComponent("queue.json") }
 
-    @MainActor
     static func save(_ transfers: [PersistedTransfer]) {
         let fm = FileManager.default
         try? fm.createDirectory(at: directoryURL, withIntermediateDirectories: true)

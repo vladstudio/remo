@@ -61,8 +61,8 @@ struct RemoRootView: View {
                 onConfirm: { model.confirmPreflight(policy: $0) }
             )
         }
-        .sheet(item: $model.batchSummary) { summary in
-            BatchSummarySheet(summary: summary, onDismiss: { model.dismissBatchSummary() })
+        .sheet(item: $transfers.batchSummary) { summary in
+            BatchSummarySheet(summary: summary)
         }
         .alert(resumeTitle, isPresented: resumePresented) {
             Button("Discard", role: .destructive) { model.discardPersistedQueue() }
@@ -112,7 +112,7 @@ struct RemoRootView: View {
                 .buttonStyle(.plain)
                 .help("Reload remotes from rclone")
 
-                if transfers.transfers.contains(where: { $0.status.isFinished }) {
+                if transfers.transfers.contains(where: { $0.status.isTerminal }) {
                     Button {
                         model.clearFinished()
                     } label: {
@@ -636,13 +636,6 @@ private struct LogBody: View {
 }
 
 private extension TransferStatus {
-    var isFinished: Bool {
-        switch self {
-        case .completed, .failed, .cancelled: true
-        default: false
-        }
-    }
-
     var errorMessage: String? {
         if case .failed(let message) = self { return message }
         return nil

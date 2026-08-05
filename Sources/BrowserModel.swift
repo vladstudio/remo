@@ -29,9 +29,6 @@ final class BrowserModel: ObservableObject {
         transfers.onComplete = { [weak self] record in
             if record.direction == .upload { self?.refresh() }
         }
-        transfers.onBatchComplete = { [weak self] summary in
-            self?.presentBatchSummary(summary)
-        }
     }
 
     var selectedItems: [RemoteItem] {
@@ -271,19 +268,31 @@ final class BrowserModel: ObservableObject {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "conflictPolicy") }
     }
 
+    /// Build an upload plan against a freshly listed destination so conflict detection
+    /// (and therefore `rename` policy) is based on current remote contents, not the
+    /// possibly-stale browsing listing.
     func requestUpload(_ urls: [URL]) {
         guard let location else { return }
-        let plan = buildUploadPlan(urls: urls, to: location)
-        guard !plan.isEmpty else { return }
-        if plan.count == 1, !plan[0].hasConflict {
-            transfers.enqueuePlan(plan, policy: defaultConflictPolicy)
-            return
+        Task {
+            let destItems: [RemoteItem]
+            do {
+                destItems = try await service.listItems(at: location)
+            } catch {
+                errorMessage = error.localizedDescription
+                return
+            }
+            let plan = buildUploadPlan(urls: urls, to: location, destItems: destItems)
+            guard !plan.isEmpty else { return }
+            if plan.count == 1, !plan[0].hasConflict {
+                transfers.enqueuePlan(plan, policy: defaultConflictPolicy)
+                return
+            }
+            preflight = PreflightRequest(
+                plan: plan,
+                destinationLabel: location.displayPath,
+                defaultPolicy: defaultConflictPolicy
+            )
         }
-        preflight = PreflightRequest(
-            plan: plan,
-            destinationLabel: location.displayPath,
-            defaultPolicy: defaultConflictPolicy
-        )
     }
 
     func requestDownload(_ selectedItems: [RemoteItem], to directory: URL) {
@@ -312,8 +321,8 @@ final class BrowserModel: ObservableObject {
         preflight = nil
     }
 
-    private func buildUploadPlan(urls: [URL], to location: RemoteLocation) -> [PlannedTransfer] {
-        let destByName: [String: RemoteItem] = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0) })
+    private func buildUploadPlan(urls: [URL], to location: RemoteLocation, destItems: [RemoteItem]) -> [PlannedTransfer] {
+        let destByName: [String: RemoteItem] = Dictionary(uniqueKeysWithValues: destItems.map { ($0.name, $0) })
         var plan: [PlannedTransfer] = []
         for url in urls {
             var isDirectory: ObjCBool = false
@@ -321,7 +330,6 @@ final class BrowserModel: ObservableObject {
             let name = url.lastPathComponent
             let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
             let size = (attrs?[.size] as? NSNumber)?.int64Value
-            let modTime = attrs?[.modificationDate] as? Date
             let dest = destByName[name]
             plan.append(PlannedTransfer(
                 title: name,
@@ -330,10 +338,7 @@ final class BrowserModel: ObservableObject {
                 destinationPath: location.appending(name).target,
                 isDirectory: isDirectory.boolValue,
                 size: size,
-                modTime: modTime,
-                destinationExists: dest != nil,
-                destinationSize: dest?.size,
-                destinationModTime: dest?.modTime
+                destinationExists: dest != nil
             ))
         }
         return plan
@@ -343,15 +348,7 @@ final class BrowserModel: ObservableObject {
         var plan: [PlannedTransfer] = []
         for item in items {
             let destURL = directory.appendingPathComponent(item.name)
-            var destExists = false
-            var destSize: Int64?
-            var destModTime: Date?
-            if FileManager.default.fileExists(atPath: destURL.path) {
-                destExists = true
-                let attrs = try? FileManager.default.attributesOfItem(atPath: destURL.path)
-                destSize = (attrs?[.size] as? NSNumber)?.int64Value
-                destModTime = attrs?[.modificationDate] as? Date
-            }
+            let destExists = FileManager.default.fileExists(atPath: destURL.path)
             let source = location.appending(item.name).target
             plan.append(PlannedTransfer(
                 title: item.name,
@@ -360,25 +357,10 @@ final class BrowserModel: ObservableObject {
                 destinationPath: destURL.path,
                 isDirectory: item.isDirectory,
                 size: item.size < 0 ? nil : item.size,
-                modTime: item.modTime,
-                destinationExists: destExists,
-                destinationSize: destSize,
-                destinationModTime: destModTime
+                destinationExists: destExists
             ))
         }
         return plan
-    }
-
-    // MARK: - Batch summary
-
-    @Published var batchSummary: BatchSummary?
-
-    private func presentBatchSummary(_ summary: BatchSummary) {
-        batchSummary = summary
-    }
-
-    func dismissBatchSummary() {
-        batchSummary = nil
     }
 
     // MARK: - Diagnostics helpers
