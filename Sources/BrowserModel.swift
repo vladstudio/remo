@@ -267,8 +267,65 @@ final class BrowserModel: ObservableObject {
     }
 
     func open(_ item: RemoteItem) {
-        guard item.isDirectory, let location else { return }
-        navigate(to: location.components + [item.name])
+        guard let location else { return }
+        if item.isDirectory {
+            navigate(to: location.components + [item.name])
+        } else {
+            downloadToCache(item, action: { url in
+                NSWorkspace.shared.open(url)
+            })
+        }
+    }
+
+    func downloadAndOpen(_ item: RemoteItem) {
+        downloadToCache(item) { url in
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func revealInFinder(_ item: RemoteItem) {
+        downloadToCache(item) { url in
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    func preview(_ item: RemoteItem) {
+        guard !item.isDirectory else { NSSound.beep(); return }
+        downloadToCache(item) { url in
+            QuickLookPreview.shared.show(url: url)
+        }
+    }
+
+    func openWith(_ item: RemoteItem) {
+        guard !item.isDirectory else { NSSound.beep(); return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose Application"
+        panel.prompt = "Open With"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.application]
+        panel.begin { response in
+            guard response == .OK, let application = panel.url else { return }
+            self.downloadToCache(item) { url in
+                NSWorkspace.shared.open(
+                    [url],
+                    withApplicationAt: application,
+                    configuration: NSWorkspace.OpenConfiguration()
+                )
+            }
+        }
+    }
+
+    private func downloadToCache(_ item: RemoteItem, action: @escaping (URL) -> Void) {
+        guard let location else { return }
+        let destination = DownloadCache.destination(for: item.name)
+        let folder = destination.deletingLastPathComponent()
+        let plan = buildDownloadPlan(items: [item], from: location, to: folder)
+        transfers.enqueuePlan(plan, policy: .overwrite) { record in
+            guard record.status == .completed else { return }
+            action(destination)
+        }
     }
 
     func goUp() {

@@ -83,6 +83,41 @@ enum TransferStatus: Equatable {
         default: false
         }
     }
+
+    var filter: TransferFilter? {
+        switch self {
+        case .queued, .running: .active
+        case .completed: .completed
+        case .failed: .failed
+        case .cancelled: .cancelled
+        }
+    }
+}
+
+enum TransferFilter: String, CaseIterable, Identifiable {
+    case active, completed, failed, cancelled
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .active: "Active"
+        case .completed: "Completed"
+        case .failed: "Failed"
+        case .cancelled: "Cancelled"
+        }
+    }
+}
+
+struct PersistedHistoryTransfer: Codable {
+    let title: String
+    let direction: String
+    let arguments: [String]
+    let status: String
+    let failureReason: String?
+    let bytes: Int64?
+    let completedAt: Date
+    let log: String
 }
 
 enum RemoteSortKey: String, Codable {

@@ -14,6 +14,7 @@ enum RemoCommand {
     case rename
     case delete
     case cancelTransfer
+    case showTransfers
 }
 
 @MainActor
@@ -24,10 +25,15 @@ final class RemoCommandState: ObservableObject {
 @main
 struct RemoApp: App {
     @StateObject private var commands = RemoCommandState()
+    @StateObject private var transfers: TransferManager
+
+    init() {
+        _transfers = StateObject(wrappedValue: TransferManager(service: RcloneService()))
+    }
 
     var body: some Scene {
         WindowGroup("Remo") {
-            RemoRootView()
+            RemoRootView(transfers: transfers)
                 .environmentObject(commands)
         }
         .defaultSize(width: 980, height: 640)
@@ -56,8 +62,20 @@ struct RemoApp: App {
 
             CommandMenu("Transfers") {
                 commandButton("Cancel Current Transfer", command: .cancelTransfer, key: ".", modifiers: .command)
+                commandButton("Show Transfers", command: .showTransfers, key: "t", modifiers: [.command, .shift])
             }
         }
+
+        Window("Transfers", id: "transfers") {
+            TransfersView(manager: transfers)
+        }
+        .defaultSize(width: 760, height: 500)
+        .windowResizability(.contentMinSize)
+
+        Settings {
+            TransferSettingsView()
+        }
+
     }
 
     private func commandButton(

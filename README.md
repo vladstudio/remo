@@ -7,9 +7,11 @@ A native macOS browser for existing [rclone](https://rclone.org/) remotes.
 - Browse configured remotes
 - Upload with drag-and-drop or **Upload…**
 - Download to Finder with file promises or **Download…**
+- Open, Quick Look, reveal, and Open With for remote files via a temporary cache
 - Create folders, rename items, and delete with confirmation
 - Full keyboard and mouse operation
-- Transfer progress, cancellation, and retry
+- Dedicated Transfer Center with filters, persistent history, retry-all, and cancellation
+- Optional completion notifications and configurable history/cache retention
 
 ## Requirements
 

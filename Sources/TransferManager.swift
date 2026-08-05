@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 @MainActor
 final class TransferRecord: ObservableObject, Identifiable {
@@ -15,19 +16,39 @@ final class TransferRecord: ObservableObject, Identifiable {
     @Published var log: String = ""
     var process: Process?
     var completion: ((Error?) -> Void)?
+    var terminalCompletion: ((TransferRecord) -> Void)?
+    let createdAt: Date
+    var startedAt: Date?
+    var completedAt: Date?
 
     init(
         title: String,
         direction: TransferDirection,
         arguments: [String],
         batchID: UUID? = nil,
-        completion: ((Error?) -> Void)? = nil
+        completion: ((Error?) -> Void)? = nil,
+        terminalCompletion: ((TransferRecord) -> Void)? = nil,
+        status: TransferStatus = .queued,
+        bytes: Int64? = nil,
+        log: String = "",
+        completedAt: Date? = nil
     ) {
         self.title = title
         self.direction = direction
         self.arguments = arguments
         self.batchID = batchID
         self.completion = completion
+        self.terminalCompletion = terminalCompletion
+        self.createdAt = Date()
+        self.status = status
+        self.bytes = bytes
+        self.log = log
+        self.completedAt = completedAt
+    }
+
+    var localDestinationURL: URL? {
+        guard direction == .download, arguments.count > 2 else { return nil }
+        return URL(fileURLWithPath: arguments[2])
     }
 }
 
@@ -49,6 +70,7 @@ final class TransferManager: ObservableObject {
 
     init(service: RcloneService) {
         self.service = service
+        restoreHistory()
     }
 
     /// Transfers that should be persisted across launches: queued or interrupted (running).
@@ -71,10 +93,14 @@ final class TransferManager: ObservableObject {
 
     /// Enqueue a batch of planned transfers under a conflict policy. Returns the batch id.
     @discardableResult
-    func enqueuePlan(_ plan: [PlannedTransfer], policy: ConflictPolicy) -> UUID? {
+    func enqueuePlan(
+        _ plan: [PlannedTransfer],
+        policy: ConflictPolicy,
+        completion: ((TransferRecord) -> Void)? = nil
+    ) -> UUID? {
         guard !plan.isEmpty else { return nil }
         let batchID = UUID()
-        let resolved = resolve(plan: plan, policy: policy, batchID: batchID)
+        let resolved = resolve(plan: plan, policy: policy, batchID: batchID, completion: completion)
         guard !resolved.records.isEmpty || resolved.skipped > 0 else { return nil }
 
         batches[batchID] = BatchMeta(
@@ -94,7 +120,12 @@ final class TransferManager: ObservableObject {
         let skipped: Int
     }
 
-    private func resolve(plan: [PlannedTransfer], policy: ConflictPolicy, batchID: UUID) -> ResolvedPlan {
+    private func resolve(
+        plan: [PlannedTransfer],
+        policy: ConflictPolicy,
+        batchID: UUID,
+        completion: ((TransferRecord) -> Void)?
+    ) -> ResolvedPlan {
         var usedNames = Set(plan.map { Self.lastName(of: $0.destinationPath) })
         var records: [TransferRecord] = []
         var skipped = 0
@@ -120,7 +151,8 @@ final class TransferManager: ObservableObject {
                 title: item.title,
                 direction: item.direction,
                 arguments: arguments,
-                batchID: batchID
+                batchID: batchID,
+                terminalCompletion: completion
             ))
         }
         return ResolvedPlan(records: records, skipped: skipped)
@@ -175,6 +207,14 @@ final class TransferManager: ObservableObject {
         ))
     }
 
+    func retryAllFailed() {
+        let failed = transfers.filter {
+            if case .failed = $0.status { return true }
+            return false
+        }
+        failed.forEach(retry)
+    }
+
     func clearFinished() {
         transfers.removeAll {
             switch $0.status {
@@ -189,6 +229,59 @@ final class TransferManager: ObservableObject {
 
     private func persist() {
         TransferPersistence.save(pendingForPersistence)
+        let history = transfers.compactMap { record -> PersistedHistoryTransfer? in
+            guard record.status.isTerminal, let completedAt = record.completedAt else { return nil }
+            let failureReason: String?
+            let status: String
+            switch record.status {
+            case .completed:
+                status = "completed"
+                failureReason = nil
+            case .cancelled:
+                status = "cancelled"
+                failureReason = nil
+            case .failed(let reason):
+                status = "failed"
+                failureReason = reason
+            default:
+                return nil
+            }
+            return PersistedHistoryTransfer(
+                title: record.title,
+                direction: record.direction.rawValue,
+                arguments: record.arguments,
+                status: status,
+                failureReason: failureReason,
+                bytes: record.bytes,
+                completedAt: completedAt,
+                log: record.log
+            )
+        }
+        TransferPersistence.saveHistory(history)
+    }
+
+    private func restoreHistory() {
+        let cutoff = TransferSettings.retentionInterval.map { Date().addingTimeInterval(-$0) }
+        for item in TransferPersistence.loadHistory() {
+            guard cutoff.map({ item.completedAt >= $0 }) ?? true,
+                  let direction = TransferDirection(rawValue: item.direction) else { continue }
+            let status: TransferStatus
+            switch item.status {
+            case "completed": status = .completed
+            case "cancelled": status = .cancelled
+            case "failed": status = .failed(item.failureReason ?? "Transfer failed")
+            default: continue
+            }
+            transfers.append(TransferRecord(
+                title: item.title,
+                direction: direction,
+                arguments: item.arguments,
+                status: status,
+                bytes: item.bytes,
+                log: item.log,
+                completedAt: item.completedAt
+            ))
+        }
     }
 
     /// Re-enqueue transfers persisted from a previous session.
@@ -218,6 +311,7 @@ final class TransferManager: ObservableObject {
 
         running = next
         next.status = .running
+        next.startedAt = Date()
         Task {
             do {
                 try await service.transfer(
@@ -273,6 +367,10 @@ final class TransferManager: ObservableObject {
     /// Derive a batch summary from the transfers array when its last record goes terminal.
     /// The `transfers` array + each record's `status` are the single source of truth.
     private func recordTerminal(_ record: TransferRecord) {
+        record.completedAt = Date()
+        record.terminalCompletion?(record)
+        record.terminalCompletion = nil
+        postNotificationIfNeeded(for: record)
         persist()
         guard let batchID = record.batchID else { return }
         let batchRecords = transfers.filter { $0.batchID == batchID }
@@ -295,6 +393,34 @@ final class TransferManager: ObservableObject {
             skipped: meta.skipped,
             failures: failures
         )
+    }
+
+    private func postNotificationIfNeeded(for record: TransferRecord) {
+        guard TransferSettings.notificationsEnabled else { return }
+        let failed: Bool = {
+            if case .failed = record.status { return true }
+            return false
+        }()
+        let duration = record.startedAt.map { Date().timeIntervalSince($0) } ?? 0
+        guard failed || (record.status == .completed && duration >= 30) else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = failed ? "Transfer failed" : "Transfer complete"
+        let failureReason: String? = {
+            if case .failed(let reason) = record.status { return reason }
+            return nil
+        }()
+        content.body = failed ? (failureReason ?? record.title) : record.title
+        content.sound = .default
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            center.add(UNNotificationRequest(
+                identifier: "remo.transfer.\(record.id.uuidString)",
+                content: content,
+                trigger: nil
+            ))
+        }
     }
 
     // MARK: - Path helpers

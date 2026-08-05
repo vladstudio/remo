@@ -8,6 +8,9 @@ struct BrowserTable: NSViewRepresentable {
     let location: RemoteLocation?
     let transfers: TransferManager
     let onOpen: (RemoteItem) -> Void
+    let onPreview: (RemoteItem) -> Void
+    let onReveal: (RemoteItem) -> Void
+    let onOpenWith: (RemoteItem) -> Void
     let onUpload: ([URL]) -> Void
     let onDownload: () -> Void
     let onRename: () -> Void
@@ -216,6 +219,9 @@ struct BrowserTable: NSViewRepresentable {
             let menu = NSMenu()
             menu.delegate = self
             menu.addItem(withTitle: "Open", action: #selector(openSelection), keyEquivalent: "")
+            menu.addItem(withTitle: "Quick Look", action: #selector(previewSelection), keyEquivalent: "")
+            menu.addItem(withTitle: "Reveal in Finder", action: #selector(revealSelection), keyEquivalent: "")
+            menu.addItem(withTitle: "Open With…", action: #selector(openWithSelection), keyEquivalent: "")
             menu.addItem(withTitle: "Download…", action: #selector(downloadSelection), keyEquivalent: "")
             menu.addItem(withTitle: "Copy Paths", action: #selector(copyPaths), keyEquivalent: "")
             menu.addItem(.separator())
@@ -228,7 +234,10 @@ struct BrowserTable: NSViewRepresentable {
 
         func menuNeedsUpdate(_ menu: NSMenu) {
             let count = selectedIDs.count
-            menu.item(withTitle: "Open")?.isEnabled = count == 1 && selectedItem?.isDirectory == true
+            menu.item(withTitle: "Open")?.isEnabled = count == 1
+            menu.item(withTitle: "Quick Look")?.isEnabled = count == 1 && selectedItem?.isDirectory == false
+            menu.item(withTitle: "Reveal in Finder")?.isEnabled = count == 1 && selectedItem?.isDirectory == false
+            menu.item(withTitle: "Open With…")?.isEnabled = count == 1 && selectedItem?.isDirectory == false
             menu.item(withTitle: "Download…")?.isEnabled = count > 0
             menu.item(withTitle: "Copy Paths")?.isEnabled = count > 0
             menu.item(withTitle: "Rename…")?.isEnabled = count == 1
@@ -236,8 +245,23 @@ struct BrowserTable: NSViewRepresentable {
         }
 
         @objc func openSelection() {
-            guard let item = selectedItem, item.isDirectory else { return }
+            guard let item = selectedItem else { return }
             parent.onOpen(item)
+        }
+
+        @objc private func previewSelection() {
+            guard let item = selectedItem, !item.isDirectory else { return }
+            parent.onPreview(item)
+        }
+
+        @objc private func revealSelection() {
+            guard let item = selectedItem, !item.isDirectory else { return }
+            parent.onReveal(item)
+        }
+
+        @objc private func openWithSelection() {
+            guard let item = selectedItem, !item.isDirectory else { return }
+            parent.onOpenWith(item)
         }
 
         @objc private func downloadSelection() { syncSelection(); parent.onDownload() }

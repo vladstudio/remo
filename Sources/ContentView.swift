@@ -5,19 +5,18 @@ import SwiftUI
 @MainActor
 struct RemoRootView: View {
     @EnvironmentObject private var commands: RemoCommandState
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var model: BrowserModel
-    @StateObject private var transfers: TransferManager
+    @ObservedObject private var transfers: TransferManager
     @State private var namingAction: NamingAction?
     @State private var pendingDelete: [RemoteItem]?
     @State private var copiedPath = false
     @State private var addressText = ""
     @State private var showInspector = false
 
-    init() {
-        let service = RcloneService()
-        let transfers = TransferManager(service: service)
-        _model = StateObject(wrappedValue: BrowserModel(service: service, transfers: transfers))
-        _transfers = StateObject(wrappedValue: transfers)
+    init(transfers: TransferManager) {
+        _model = StateObject(wrappedValue: BrowserModel(service: RcloneService(), transfers: transfers))
+        _transfers = ObservedObject(wrappedValue: transfers)
     }
 
     var body: some View {
@@ -126,10 +125,17 @@ struct RemoRootView: View {
                 }
                 if !transfers.transfers.isEmpty {
                     Section("Transfers") {
-                        ForEach(transfers.transfers.reversed()) { transfer in
-                            TransferSidebarRow(transfer: transfer, manager: transfers)
-                                .tag(SidebarItem.transfer(transfer.id))
+                        Button {
+                            openWindow(id: "transfers")
+                        } label: {
+                            Label("Open Transfer Center", systemImage: "arrow.triangle.2.circlepath")
+                            Spacer()
+                            Text(activeTransferCount > 0 ? "\(activeTransferCount) active" : "\(transfers.transfers.count)")
+                                .foregroundStyle(.secondary)
+                                .font(.caption)
                         }
+                        .buttonStyle(.plain)
+                        .help("Open Transfer Center (⇧⌘T)")
                     }
                 }
             }
@@ -160,6 +166,10 @@ struct RemoRootView: View {
         }
     }
 
+    private var activeTransferCount: Int {
+        transfers.transfers.filter { !$0.status.isTerminal }.count
+    }
+
     private var sidebarSelection: Binding<SidebarItem?> {
         Binding(
             get: { model.sidebarSelection },
@@ -169,13 +179,7 @@ struct RemoRootView: View {
 
     private var detail: some View {
         VStack(spacing: 0) {
-            if case .transfer(let id) = model.sidebarSelection {
-                if let record = transfers.transfers.first(where: { $0.id == id }) {
-                    LogBody(record: record)
-                } else {
-                    ContentUnavailableView("Transfer not found", systemImage: "doc.text.magnifier")
-                }
-            } else if let location = model.location {
+            if let location = model.location {
                 HStack(spacing: 8) {
                     Image(systemName: "network")
                         .foregroundStyle(.secondary)
@@ -221,6 +225,9 @@ struct RemoRootView: View {
                         location: model.location,
                         transfers: model.transfers,
                         onOpen: model.open,
+                        onPreview: model.preview,
+                        onReveal: model.revealInFinder,
+                        onOpenWith: model.openWith,
                         onUpload: model.requestUpload,
                         onDownload: chooseDownloadDestination,
                         onRename: showRename,
@@ -265,6 +272,10 @@ struct RemoRootView: View {
                 location: model.location,
                 onCopyPaths: copySelectedPaths,
                 onDownload: chooseDownloadDestination,
+                onOpen: model.downloadAndOpen,
+                onPreview: model.preview,
+                onReveal: model.revealInFinder,
+                onOpenWith: model.openWith,
                 onDelete: confirmDelete
             )
         }
@@ -300,6 +311,13 @@ struct RemoRootView: View {
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
+            Button {
+                openWindow(id: "transfers")
+            } label: {
+                Label("Transfers", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .help("Open Transfer Center (⇧⌘T)")
+
             Button(action: chooseUploadItems) {
                 Label("Upload", systemImage: "square.and.arrow.up")
             }
@@ -487,6 +505,7 @@ struct RemoRootView: View {
         case .rename: showRename()
         case .delete: confirmDelete()
         case .cancelTransfer: transfers.cancelActive()
+        case .showTransfers: openWindow(id: "transfers")
         }
     }
 }

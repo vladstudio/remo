@@ -5,6 +5,10 @@ struct ItemInspector: View {
     let location: RemoteLocation?
     let onCopyPaths: () -> Void
     let onDownload: () -> Void
+    let onOpen: (RemoteItem) -> Void
+    let onPreview: (RemoteItem) -> Void
+    let onReveal: (RemoteItem) -> Void
+    let onOpenWith: (RemoteItem) -> Void
     let onDelete: () -> Void
 
     var body: some View {
@@ -37,7 +41,7 @@ struct ItemInspector: View {
             LabeledContent("Type", value: item.isDirectory ? "Folder" : "File")
             LabeledContent("Size", value: item.isDirectory || item.size < 0 ? "—" : ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
             LabeledContent("Modified", value: item.modTime.map(Self.dateFormatter.string) ?? "—")
-            actions
+            actions(for: item)
         }
     }
 
@@ -52,16 +56,26 @@ struct ItemInspector: View {
                     .truncationMode(.middle)
             }
             .frame(maxHeight: 180, alignment: .top)
-            actions
+            actions()
         }
     }
 
-    private var actions: some View {
+    private func actions(for item: RemoteItem? = nil) -> some View {
         VStack(spacing: 8) {
             Button("Copy Paths", systemImage: "doc.on.doc", action: onCopyPaths)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Download…", systemImage: "square.and.arrow.down", action: onDownload)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if let item, !item.isDirectory {
+                Button("Download & Open", systemImage: "arrow.up.forward.square") { onOpen(item) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Quick Look", systemImage: "eye") { onPreview(item) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Reveal in Finder", systemImage: "magnifyingglass") { onReveal(item) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Open With…", systemImage: "app.badge") { onOpenWith(item) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             Button("Delete…", systemImage: "trash", role: .destructive, action: onDelete)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
