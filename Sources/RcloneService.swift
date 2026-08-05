@@ -50,7 +50,8 @@ final class RcloneService: Sendable {
     func transfer(
         arguments: [String],
         onProcess: @escaping (Process) -> Void,
-        onProgress: @escaping (Double?) -> Void
+        onProgress: @escaping (Double?) -> Void,
+        onLog: @escaping (String) -> Void
     ) async throws {
         _ = try await run(
             arguments + [
@@ -61,14 +62,19 @@ final class RcloneService: Sendable {
             ],
             onProcess: onProcess,
             onStderrLine: { line in
-                guard let data = line.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let stats = json["stats"] as? [String: Any]
-                else { return }
-
-                let bytes = (stats["bytes"] as? NSNumber)?.doubleValue ?? 0
-                let total = (stats["totalBytes"] as? NSNumber)?.doubleValue ?? 0
-                onProgress(total > 0 ? min(1, bytes / total) : nil)
+                if let data = line.data(using: .utf8),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if let msg = json["msg"] as? String {
+                        onLog(msg.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                    if let stats = json["stats"] as? [String: Any] {
+                        let bytes = (stats["bytes"] as? NSNumber)?.doubleValue ?? 0
+                        let total = (stats["totalBytes"] as? NSNumber)?.doubleValue ?? 0
+                        onProgress(total > 0 ? min(1, bytes / total) : nil)
+                    }
+                } else {
+                    onLog(line)
+                }
             }
         )
     }

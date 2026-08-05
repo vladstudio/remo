@@ -9,6 +9,8 @@ struct RemoRootView: View {
     @StateObject private var transfers: TransferManager
     @State private var namingAction: NamingAction?
     @State private var pendingDelete: [RemoteItem]?
+    @State private var copiedPath = false
+    @State private var logTransfer: TransferRecord?
 
     init() {
         let service = RcloneService()
@@ -53,6 +55,7 @@ struct RemoRootView: View {
         } message: {
             Text(deleteMessage)
         }
+        .sheet(item: $logTransfer) { LogBody(record: $0) }
         .onAppear { model.loadRemotes() }
         .onReceive(commands.$command.compactMap { $0 }) { command in
             handle(command)
@@ -72,7 +75,9 @@ struct RemoRootView: View {
                 if !transfers.transfers.isEmpty {
                     Section("Transfers") {
                         ForEach(transfers.transfers.reversed()) { transfer in
-                            TransferSidebarRow(transfer: transfer, manager: transfers)
+                            TransferSidebarRow(transfer: transfer, manager: transfers) {
+                                logTransfer = transfer
+                            }
                         }
                     }
                 }
@@ -80,27 +85,27 @@ struct RemoRootView: View {
             .listStyle(.sidebar)
 
             Divider()
-            Button {
-                model.loadRemotes()
-            } label: {
-                Label("Refresh Remotes", systemImage: "arrow.clockwise")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .padding(10)
-            .help("Reload remotes from rclone")
-            if transfers.transfers.contains(where: { $0.status.isFinished }) {
+            HStack(spacing: 4) {
                 Button {
-                    transfers.clearFinished()
+                    model.loadRemotes()
                 } label: {
-                    Label("Clear Finished", systemImage: "trash")
+                    Label("Refresh Remotes", systemImage: "arrow.clockwise")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
-                .help("Clear finished transfers")
+                .help("Reload remotes from rclone")
+
+                if transfers.transfers.contains(where: { $0.status.isFinished }) {
+                    Button {
+                        transfers.clearFinished()
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear finished transfers")
+                }
             }
+            .padding(10)
         }
     }
 
@@ -115,15 +120,18 @@ struct RemoRootView: View {
         VStack(spacing: 0) {
             if let location = model.location {
                 HStack(spacing: 8) {
-                    Image(systemName: "network")
-                        .foregroundStyle(.secondary)
-                    Text(location.displayPath)
+                    Image(systemName: copiedPath ? "checkmark.circle.fill" : "network")
+                        .foregroundStyle(copiedPath ? .green : .secondary)
+                    Text(copiedPath ? "Copied" : location.displayPath)
                         .font(.system(.body, design: .monospaced))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .accessibilityLabel("Current remote path: \(location.displayPath)")
                     Spacer()
                 }
+                .contentShape(Rectangle())
+                .onTapGesture { copyPath(location.displayPath) }
+                .help("Click to copy path")
                 .padding(.horizontal, 12)
                 .frame(height: 34)
                 .background(.bar)
@@ -290,6 +298,13 @@ struct RemoRootView: View {
         pendingDelete = model.selectedItems
     }
 
+    private func copyPath(_ path: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
+        withAnimation { copiedPath = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { copiedPath = false } }
+    }
+
     private func chooseUploadItems() {
         guard model.location != nil else { return }
         let panel = NSOpenPanel()
@@ -443,17 +458,23 @@ private struct ErrorBanner: View {
 private struct TransferSidebarRow: View {
     @ObservedObject var transfer: TransferRecord
     let manager: TransferManager
+    let onShowLog: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            icon
-            Text(transfer.title)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            Button(action: onShowLog) {
+                HStack(spacing: 6) {
+                    icon
+                    Text(transfer.title)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .buttonStyle(.plain)
             Spacer(minLength: 0)
             action
         }
-        .help(transfer.status.errorMessage ?? transfer.title)
+        .help(transfer.status.errorMessage ?? "Click to view rclone output")
     }
 
     @ViewBuilder
@@ -487,6 +508,32 @@ private struct TransferSidebarRow: View {
         default:
             EmptyView()
         }
+    }
+}
+
+private struct LogBody: View {
+    @ObservedObject var record: TransferRecord
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(record.title).font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(record.log.isEmpty ? "(waiting for output…)" : record.log)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .id("end")
+                }
+                .onChange(of: record.log) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+                .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+            }
+        }
+        .frame(minWidth: 520, minHeight: 320)
     }
 }
 

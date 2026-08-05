@@ -8,6 +8,7 @@ final class TransferRecord: ObservableObject, Identifiable {
     let arguments: [String]
     @Published var status: TransferStatus = .queued
     @Published var progress: Double?
+    @Published var log: String = ""
     var process: Process?
     var completion: ((Error?) -> Void)?
 
@@ -130,6 +131,13 @@ final class TransferManager: ObservableObject {
                     },
                     onProgress: { progress in
                         Task { @MainActor in next.progress = progress }
+                    },
+                    onLog: { line in
+                        guard !line.isEmpty else { return }
+                        Task { @MainActor in
+                            next.log += line + "\n"
+                            if next.log.count > 512_000 { next.log = String(next.log.suffix(256_000)) }
+                        }
                     }
                 )
                 if next.status == .cancelled {
