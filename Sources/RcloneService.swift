@@ -107,9 +107,9 @@ final class SystemRcloneProcessRunner: RcloneProcessRunner, @unchecked Sendable 
 
                 guard process.terminationStatus == 0 else {
                     let raw = String(decoding: errorOutput.value.suffix(64_000), as: UTF8.self)
-                    let lines = raw.split(whereSeparator: \Character.isNewline)
-                    let message = lines.last.map(String.init)
-                        ?? "rclone exited with status \(process.terminationStatus)"
+                    let message = raw.isEmpty
+                        ? "rclone exited with status \(process.terminationStatus)"
+                        : raw
                     continuation.resume(throwing: RcloneError(message: message))
                     return
                 }
@@ -151,8 +151,10 @@ final class RcloneService: @unchecked Sendable {
     var isInstalled: Bool { executableURL != nil }
 
     var executableDiagnostic: String? {
-        guard RcloneSettings.executableURL != nil, executableURL == nil else { return nil }
-        return "The selected rclone executable is not executable: \(RcloneSettings.executablePath)"
+        guard let configured = RcloneSettings.executableURL else { return nil }
+        return FileManager.default.isExecutableFile(atPath: configured.path)
+            ? nil
+            : "The selected rclone executable is not executable: \(RcloneSettings.executablePath)"
     }
 
     var configurationDiagnostic: String? {
@@ -266,8 +268,11 @@ final class RcloneService: @unchecked Sendable {
         onProcess: (@Sendable (RcloneProcessHandle) -> Void)? = nil,
         onStderrLine: (@Sendable (String) -> Void)? = nil
     ) async throws -> Data {
+        if let diagnostic = executableDiagnostic {
+            throw RcloneError(message: diagnostic)
+        }
         guard let executableURL else {
-            throw RcloneError(message: executableDiagnostic ?? "rclone was not found in your configured path or PATH.")
+            throw RcloneError(message: "rclone was not found in your configured path or PATH.")
         }
         if let diagnostic = configurationDiagnostic {
             throw RcloneError(message: diagnostic)
@@ -308,11 +313,24 @@ final class RcloneService: @unchecked Sendable {
         return nil
     }
 
+    /// Extract a human-readable message from rclone stderr. With `--use-json-log`,
+    /// stderr is one JSON object per line; prefer the last `error`-level line, fall
+    /// back to the last JSON `msg`, then to the last raw line.
     private static func readableError(_ raw: String) -> String {
-        guard let data = raw.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let message = json["msg"] as? String
-        else { return raw }
-        return message
+        let lines = raw.split(whereSeparator: \Character.isNewline)
+        var lastMsg: String?
+        for line in lines {
+            guard let data = String(line).data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { continue }
+            if let level = json["level"] as? String, level.lowercased() == "error",
+               let msg = json["msg"] as? String {
+                return msg
+            }
+            if lastMsg == nil, let msg = json["msg"] as? String {
+                lastMsg = msg
+            }
+        }
+        return lastMsg ?? lines.last.map(String.init) ?? raw
     }
 }
