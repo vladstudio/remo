@@ -8,7 +8,13 @@ let package = Package(
         .executableTarget(
             name: "remo",
             path: "Sources",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .testTarget(
+            name: "RemoTests",
+            dependencies: [.target(name: "remo")],
+            path: "Tests/RemoTests",
+            swiftSettings: [.swiftLanguageMode(.v6)]
         )
     ]
 )

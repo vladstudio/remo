@@ -2,7 +2,7 @@ import Foundation
 import UserNotifications
 
 @MainActor
-final class TransferRecord: ObservableObject, Identifiable {
+final class TransferRecord: ObservableObject, Identifiable, @unchecked Sendable {
     let id = UUID()
     let title: String
     let direction: TransferDirection
@@ -14,7 +14,7 @@ final class TransferRecord: ObservableObject, Identifiable {
     @Published var speed: Double?      // bytes per second
     @Published var eta: TimeInterval?   // seconds
     @Published var log: String = ""
-    var process: Process?
+    var process: RcloneProcessHandle?
     var completion: ((Error?) -> Void)?
     var terminalCompletion: ((TransferRecord) -> Void)?
     let createdAt: Date
@@ -64,7 +64,7 @@ final class TransferManager: ObservableObject {
     @Published private(set) var transfers: [TransferRecord] = []
     @Published var batchSummary: BatchSummary?
     private let service: RcloneService
-    private var running: TransferRecord?
+    private var running: [UUID: TransferRecord] = [:]
     private var batches: [UUID: BatchMeta] = [:]
     var onComplete: ((TransferRecord) -> Void)?
 
@@ -195,7 +195,7 @@ final class TransferManager: ObservableObject {
     }
 
     func cancelActive() {
-        if let running { cancel(running) }
+        if let running = running.values.first { cancel(running) }
     }
 
     func retry(_ transfer: TransferRecord) {
@@ -305,13 +305,16 @@ final class TransferManager: ObservableObject {
     }
 
     private func startNextIfNeeded() {
-        guard running == nil,
-              let next = transfers.first(where: { $0.status == .queued })
-        else { return }
+        while running.count < TransferSettings.concurrency,
+              let next = transfers.first(where: { $0.status == .queued }) {
+            running[next.id] = next
+            next.status = .running
+            next.startedAt = Date()
+            run(next)
+        }
+    }
 
-        running = next
-        next.status = .running
-        next.startedAt = Date()
+    private func run(_ next: TransferRecord) {
         Task {
             do {
                 try await service.transfer(
@@ -359,7 +362,7 @@ final class TransferManager: ObservableObject {
             next.completion = nil
             next.process = nil
             recordTerminal(next)
-            if running === next { running = nil }
+            running.removeValue(forKey: next.id)
             startNextIfNeeded()
         }
     }

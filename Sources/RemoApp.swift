@@ -26,14 +26,17 @@ final class RemoCommandState: ObservableObject {
 struct RemoApp: App {
     @StateObject private var commands = RemoCommandState()
     @StateObject private var transfers: TransferManager
+    private let service: RcloneService
 
     init() {
-        _transfers = StateObject(wrappedValue: TransferManager(service: RcloneService()))
+        let service = RcloneService()
+        self.service = service
+        _transfers = StateObject(wrappedValue: TransferManager(service: service))
     }
 
     var body: some Scene {
         WindowGroup("Remo") {
-            RemoRootView(transfers: transfers)
+            RemoRootView(service: service, transfers: transfers)
                 .environmentObject(commands)
         }
         .defaultSize(width: 980, height: 640)

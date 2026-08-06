@@ -12,6 +12,8 @@ A native macOS browser for existing [rclone](https://rclone.org/) remotes.
 - Full keyboard and mouse operation
 - Dedicated Transfer Center with filters, persistent history, retry-all, and cancellation
 - Optional completion notifications and configurable history/cache retention
+- Settings for rclone executable/config, transfer concurrency, notifications, and cache
+- Swift 6 build with unit coverage for command construction, paths, conflicts, summaries, and transfer state
 
 ## Requirements
 

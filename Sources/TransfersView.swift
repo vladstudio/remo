@@ -105,10 +105,12 @@ private struct TransferCenterRow: View {
         case .queued, .running:
             Button { manager.cancel(transfer) } label: { Image(systemName: "xmark.circle") }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Cancel transfer")
                 .help("Cancel")
         case .failed:
             Button { manager.retry(transfer) } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Retry transfer")
                 .help("Retry")
         default:
             EmptyView()
@@ -178,6 +180,10 @@ private struct TransferCenterDetail: View {
 }
 
 struct TransferSettingsView: View {
+    @AppStorage(RcloneSettings.executableKey) private var executablePath = ""
+    @AppStorage(RcloneSettings.configKey) private var configPath = ""
+    @AppStorage(TransferSettings.concurrencyKey) private var concurrency = 1
+    @AppStorage("conflictPolicy") private var conflictPolicy = ConflictPolicy.ask.rawValue
     @AppStorage(TransferSettings.notificationsKey) private var notifications = false
     @AppStorage(TransferSettings.retentionKey) private var retentionDays = TransferSettings.defaultRetentionDays
     @AppStorage("remo.cacheLimitBytes") private var cacheLimit = Double(DownloadCache.defaultLimit)
@@ -185,7 +191,30 @@ struct TransferSettingsView: View {
 
     var body: some View {
         Form {
+            Section("rclone") {
+                pathRow("Executable", path: $executablePath, prompt: "Choose rclone") {
+                    chooseFile { executablePath = $0.path }
+                }
+                pathRow("Config file", path: $configPath, prompt: "Choose config") {
+                    chooseFile { configPath = $0.path }
+                }
+                HStack {
+                    Button("Use Automatic Executable") { executablePath = "" }
+                    Button("Use Default Config") { configPath = "" }
+                }
+                Text("Changes apply to new operations. Use Refresh Remotes in the browser to reload the remote list.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section("Transfers") {
+                Stepper(value: $concurrency, in: 1...8) {
+                    LabeledContent("Concurrent transfers", value: concurrency == 1 ? "1 (safe default)" : "\(concurrency)")
+                }
+                Picker("Conflict policy", selection: $conflictPolicy) {
+                    ForEach(ConflictPolicy.allCases, id: \.rawValue) { policy in
+                        Text(policy.displayName).tag(policy.rawValue)
+                    }
+                }
                 Toggle("Completion notifications", isOn: $notifications)
                 Picker("History retention", selection: $retentionDays) {
                     Text("1 day").tag(1)
@@ -216,8 +245,28 @@ struct TransferSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520)
+        .frame(width: 560)
         .padding()
         .onAppear { cacheUsage = DownloadCache.usageBytes }
+    }
+
+    private func pathRow(_ title: String, path: Binding<String>, prompt: String, choose: @escaping () -> Void) -> some View {
+        HStack {
+            Text(title)
+            TextField(prompt, text: path)
+                .textFieldStyle(.roundedBorder)
+                .truncationMode(.middle)
+            Button("Choose…", action: choose)
+        }
+    }
+
+    private func chooseFile(_ completion: @escaping (URL) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.begin { response in
+            if response == .OK, let url = panel.url { completion(url) }
+        }
     }
 }

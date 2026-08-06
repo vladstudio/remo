@@ -19,6 +19,7 @@ final class BrowserModel: ObservableObject {
     @Published var preflight: PreflightRequest?
     @Published var pendingResume: [PersistedTransfer]?
     @Published var startupDiagnostic: StartupDiagnostic?
+    @Published private(set) var configurationChanged = false
 
     let transfers: TransferManager
     private let service: RcloneService
@@ -27,6 +28,7 @@ final class BrowserModel: ObservableObject {
     private var loadToken = UUID()
     private var refreshTask: Task<Void, Never>?
     private var remotePaths: [String: [String]] = [:]
+    private var lastConfigurationSignature: String?
 
     init(service: RcloneService, transfers: TransferManager) {
         self.service = service
@@ -37,6 +39,7 @@ final class BrowserModel: ObservableObject {
         remotePaths = navigationState.lastLocations
         sortKey = RemoteSortKey(rawValue: UserDefaults.standard.string(forKey: "sortKey") ?? "") ?? .name
         sortAscending = UserDefaults.standard.object(forKey: "sortAscending") as? Bool ?? true
+        lastConfigurationSignature = service.configurationSignature
         transfers.onComplete = { [weak self] record in
             if record.direction == .upload { self?.refresh() }
         }
@@ -128,16 +131,24 @@ final class BrowserModel: ObservableObject {
 
     func loadRemotes() {
         startupDiagnostic = nil
+        let signature = service.configurationSignature
+        configurationChanged = lastConfigurationSignature.map { $0 != signature } ?? false
+        lastConfigurationSignature = signature
+
+        if let diagnostic = service.executableDiagnostic {
+            showStartupDiagnostic(title: "Invalid rclone executable", message: diagnostic, suggestion: "Choose a working executable in Settings, then reload remotes.")
+            return
+        }
         if !service.isInstalled {
-            remotes = []
-            location = nil
-            items = []
-            sidebarSelection = nil
-            startupDiagnostic = StartupDiagnostic(
+            showStartupDiagnostic(
                 title: "rclone not found",
                 message: "Remo needs the `rclone` command in /opt/homebrew/bin, /usr/local/bin, or your PATH.",
                 suggestion: "Install it from rclone.org or with `brew install rclone`, then choose Refresh Remotes."
             )
+            return
+        }
+        if let diagnostic = service.configurationDiagnostic {
+            showStartupDiagnostic(title: "rclone configuration unavailable", message: diagnostic, suggestion: "Choose a readable config file in Settings, then reload remotes.")
             return
         }
 
@@ -184,6 +195,19 @@ final class BrowserModel: ObservableObject {
                 )
             }
         }
+    }
+
+    /// Reload the configured executable and remote list after changing rclone settings.
+    func reloadRemotes() {
+        loadRemotes()
+    }
+
+    private func showStartupDiagnostic(title: String, message: String, suggestion: String?) {
+        remotes = []
+        location = nil
+        items = []
+        sidebarSelection = nil
+        startupDiagnostic = StartupDiagnostic(title: title, message: message, suggestion: suggestion)
     }
 
     /// Offer to resume transfers persisted from the previous session.

@@ -60,23 +60,3 @@ enum DownloadCache {
         }
     }
 }
-
-struct TransferSettings {
-    static let defaultRetentionDays = 7
-    static let retentionKey = "remo.historyRetentionDays"
-    static let notificationsKey = "remo.completionNotifications"
-
-    static var retentionDays: Int {
-        let value = UserDefaults.standard.integer(forKey: retentionKey)
-        return value == 0 ? defaultRetentionDays : value
-    }
-
-    static var retentionInterval: TimeInterval? {
-        let days = retentionDays
-        return days < 0 ? nil : TimeInterval(days * 24 * 60 * 60)
-    }
-
-    static var notificationsEnabled: Bool {
-        UserDefaults.standard.bool(forKey: notificationsKey)
-    }
-}

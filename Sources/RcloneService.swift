@@ -5,14 +5,176 @@ struct RcloneError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-final class RcloneService: Sendable {
-    private let executableURL: URL?
+private final class LockedData: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = Data()
 
-    init() {
-        executableURL = Self.findRclone()
+    var value: Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
     }
 
+    func set(_ data: Data) {
+        lock.lock()
+        storage = data
+        lock.unlock()
+    }
+
+    func append(_ data: Data) {
+        lock.lock()
+        storage.append(data)
+        lock.unlock()
+    }
+}
+
+protocol RcloneProcessHandle: AnyObject, Sendable {
+    func terminate()
+}
+
+protocol RcloneProcessRunner: AnyObject {
+    func run(
+        _ arguments: [String],
+        onProcess: @escaping @Sendable (RcloneProcessHandle) -> Void,
+        onStderrLine: @escaping @Sendable (String) -> Void
+    ) async throws -> Data
+}
+
+final class SystemRcloneProcessRunner: RcloneProcessRunner, @unchecked Sendable {
+    let executableURL: URL
+
+    init(executableURL: URL) {
+        self.executableURL = executableURL
+    }
+
+    func run(
+        _ arguments: [String],
+        onProcess: @escaping @Sendable (RcloneProcessHandle) -> Void,
+        onStderrLine: @escaping @Sendable (String) -> Void
+    ) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                let stdout = Pipe()
+                let stderr = Pipe()
+                process.executableURL = self.executableURL
+                process.arguments = arguments
+                process.standardOutput = stdout
+                process.standardError = stderr
+                process.standardInput = FileHandle.nullDevice
+
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                let handle = SystemRcloneProcessHandle(process: process)
+                onProcess(handle)
+
+                let readers = DispatchGroup()
+                let output = LockedData()
+                let errorOutput = LockedData()
+
+                readers.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    output.set(stdout.fileHandleForReading.readDataToEndOfFile())
+                    readers.leave()
+                }
+
+                readers.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    var pending = Data()
+                    while true {
+                        let chunk = stderr.fileHandleForReading.availableData
+                        if chunk.isEmpty { break }
+                        errorOutput.append(chunk)
+                        pending.append(chunk)
+                        while let newline = pending.firstRange(of: Data([0x0A])) {
+                            let line = pending[..<newline.lowerBound]
+                            pending.removeSubrange(...newline.lowerBound)
+                            onStderrLine(String(decoding: line, as: UTF8.self))
+                        }
+                    }
+                    if !pending.isEmpty {
+                        onStderrLine(String(decoding: pending, as: UTF8.self))
+                    }
+                    readers.leave()
+                }
+
+                process.waitUntilExit()
+                readers.wait()
+
+                guard process.terminationStatus == 0 else {
+                    let raw = String(decoding: errorOutput.value.suffix(64_000), as: UTF8.self)
+                    let lines = raw.split(whereSeparator: \Character.isNewline)
+                    let message = lines.last.map(String.init)
+                        ?? "rclone exited with status \(process.terminationStatus)"
+                    continuation.resume(throwing: RcloneError(message: message))
+                    return
+                }
+                continuation.resume(returning: output.value)
+            }
+        }
+    }
+}
+
+private final class SystemRcloneProcessHandle: RcloneProcessHandle, @unchecked Sendable {
+    let process: Process
+
+    init(process: Process) {
+        self.process = process
+    }
+
+    func terminate() {
+        if process.isRunning { process.terminate() }
+    }
+}
+
+final class RcloneService: @unchecked Sendable {
+    private let runnerFactory: (URL) -> RcloneProcessRunner
+    private let injectedRunner: RcloneProcessRunner?
+    private let injectedExecutableURL: URL?
+
+    init(runner: RcloneProcessRunner? = nil, executableURL: URL? = nil) {
+        injectedRunner = runner
+        injectedExecutableURL = executableURL
+        runnerFactory = { SystemRcloneProcessRunner(executableURL: $0) }
+    }
+
+    var executableURL: URL? {
+        injectedExecutableURL ?? RcloneSettings.executableURL ?? Self.findRclone()
+    }
+
+    var configURL: URL? { RcloneSettings.configURL }
+
     var isInstalled: Bool { executableURL != nil }
+
+    var executableDiagnostic: String? {
+        guard RcloneSettings.executableURL != nil, executableURL == nil else { return nil }
+        return "The selected rclone executable is not executable: \(RcloneSettings.executablePath)"
+    }
+
+    var configurationDiagnostic: String? {
+        guard let configURL else { return nil }
+        guard FileManager.default.isReadableFile(atPath: configURL.path) else {
+            return "The selected rclone configuration is unavailable: \(configURL.path)"
+        }
+        return nil
+    }
+
+    /// Includes the selected paths and the config file's modification state.
+    /// BrowserModel uses this to notice edits made by `rclone config`.
+    var configurationSignature: String {
+        let observedURL = configURL ?? Self.defaultConfigURL()
+        let path = observedURL?.path ?? "<default>"
+        let executable = executableURL?.path ?? "<missing executable>"
+        guard let observedURL,
+              let values = try? observedURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) else {
+            return "\(executable)|\(path):missing"
+        }
+        return "\(executable)|\(path):\(values.contentModificationDate?.timeIntervalSince1970 ?? 0):\(values.fileSize ?? 0)"
+    }
 
     func listRemotes() async throws -> [String] {
         let data = try await run(["listremotes"])
@@ -51,9 +213,9 @@ final class RcloneService: Sendable {
 
     func transfer(
         arguments: [String],
-        onProcess: @escaping (Process) -> Void,
-        onStats: @escaping (TransferStats) -> Void,
-        onLog: @escaping (String) -> Void
+        onProcess: @escaping @Sendable (RcloneProcessHandle) -> Void,
+        onStats: @escaping @Sendable (TransferStats) -> Void,
+        onLog: @escaping @Sendable (String) -> Void
     ) async throws {
         _ = try await run(
             arguments + [
@@ -79,6 +241,11 @@ final class RcloneService: Sendable {
         )
     }
 
+    static func commandArguments(_ arguments: [String], configPath: String?) -> [String] {
+        guard let configPath, !configPath.isEmpty else { return arguments }
+        return ["--config", configPath] + arguments
+    }
+
     private static func parseStats(_ stats: [String: Any]) -> TransferStats {
         let bytes = (stats["bytes"] as? NSNumber)?.int64Value
         let total = (stats["totalBytes"] as? NSNumber)?.int64Value ?? 0
@@ -96,76 +263,37 @@ final class RcloneService: Sendable {
 
     private func run(
         _ arguments: [String],
-        onProcess: ((Process) -> Void)? = nil,
-        onStderrLine: ((String) -> Void)? = nil
+        onProcess: (@Sendable (RcloneProcessHandle) -> Void)? = nil,
+        onStderrLine: (@Sendable (String) -> Void)? = nil
     ) async throws -> Data {
         guard let executableURL else {
-            throw RcloneError(message: "rclone was not found in /opt/homebrew/bin or /usr/local/bin.")
+            throw RcloneError(message: executableDiagnostic ?? "rclone was not found in your configured path or PATH.")
         }
-
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                let stdout = Pipe()
-                let stderr = Pipe()
-                process.executableURL = executableURL
-                process.arguments = arguments
-                process.standardOutput = stdout
-                process.standardError = stderr
-                process.standardInput = FileHandle.nullDevice
-
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                onProcess?(process)
-
-                let readers = DispatchGroup()
-                var output = Data()
-                var errorOutput = Data()
-
-                readers.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    output = stdout.fileHandleForReading.readDataToEndOfFile()
-                    readers.leave()
-                }
-
-                readers.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    var pending = Data()
-                    while true {
-                        let chunk = stderr.fileHandleForReading.availableData
-                        if chunk.isEmpty { break }
-                        errorOutput.append(chunk)
-                        guard onStderrLine != nil else { continue }
-                        pending.append(chunk)
-                        while let newline = pending.firstRange(of: Data([0x0A])) {
-                            let line = pending[..<newline.lowerBound]
-                            pending.removeSubrange(...newline.lowerBound)
-                            onStderrLine?(String(decoding: line, as: UTF8.self))
-                        }
-                    }
-                    if !pending.isEmpty {
-                        onStderrLine?(String(decoding: pending, as: UTF8.self))
-                    }
-                    readers.leave()
-                }
-
-                process.waitUntilExit()
-                readers.wait()
-
-                guard process.terminationStatus == 0 else {
-                    let raw = String(decoding: errorOutput.suffix(64_000), as: UTF8.self)
-                    let lines = raw.split(whereSeparator: \Character.isNewline)
-                    let message = lines.last.map(String.init) ?? "rclone exited with status \(process.terminationStatus)"
-                    continuation.resume(throwing: RcloneError(message: Self.readableError(message)))
-                    return
-                }
-                continuation.resume(returning: output)
-            }
+        if let diagnostic = configurationDiagnostic {
+            throw RcloneError(message: diagnostic)
         }
+        let runner = injectedRunner ?? runnerFactory(executableURL)
+        do {
+            return try await runner.run(
+                Self.commandArguments(arguments, configPath: configURL?.path),
+                onProcess: { handle in onProcess?(handle) },
+                onStderrLine: { line in onStderrLine?(line) }
+            )
+        } catch let error as RcloneError {
+            throw RcloneError(message: Self.readableError(error.message))
+        }
+    }
+
+    private static func defaultConfigURL() -> URL? {
+        if let path = ProcessInfo.processInfo.environment["RCLONE_CONFIG"], !path.isEmpty {
+            return URL(fileURLWithPath: path)
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let candidates = [
+            home.appendingPathComponent(".config/rclone/rclone.conf"),
+            home.appendingPathComponent("Library/Application Support/rclone/rclone.conf")
+        ]
+        return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     private static func findRclone() -> URL? {

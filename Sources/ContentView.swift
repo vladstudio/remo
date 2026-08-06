@@ -14,8 +14,8 @@ struct RemoRootView: View {
     @State private var addressText = ""
     @State private var showInspector = false
 
-    init(transfers: TransferManager) {
-        _model = StateObject(wrappedValue: BrowserModel(service: RcloneService(), transfers: transfers))
+    init(service: RcloneService, transfers: TransferManager) {
+        _model = StateObject(wrappedValue: BrowserModel(service: service, transfers: transfers))
         _transfers = ObservedObject(wrappedValue: transfers)
     }
 
@@ -142,9 +142,16 @@ struct RemoRootView: View {
             .listStyle(.sidebar)
 
             Divider()
+            if model.configurationChanged {
+                Label("rclone config changed", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+            }
             HStack(spacing: 4) {
                 Button {
-                    model.loadRemotes()
+                    model.reloadRemotes()
                 } label: {
                     Label("Refresh Remotes", systemImage: "arrow.clockwise")
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -261,7 +268,7 @@ struct RemoRootView: View {
                     if let suggestion = model.startupDiagnostic?.suggestion {
                         Text(suggestion).font(.callout).foregroundStyle(.secondary)
                     }
-                    Button("Refresh Remotes") { model.loadRemotes() }
+                    Button("Refresh Remotes") { model.reloadRemotes() }
                 }
             }
 
@@ -386,10 +393,11 @@ struct RemoRootView: View {
     }
 
     private var deleteMessage: String {
-        if pendingDelete?.contains(where: \.isDirectory) == true {
-            return "Folders and all of their contents will be permanently deleted from the remote. This cannot be undone."
+        let summary = DestructiveOperationSummary(items: pendingDelete ?? [])
+        if summary.includesRecursiveDeletion {
+            return "\(summary.total) item(s), including \(summary.directories) folder(s), and all folder contents will be permanently deleted from the remote. This cannot be undone."
         }
-        return "The selected remote items will be permanently deleted. This cannot be undone."
+        return "\(summary.total) item(s) will be permanently deleted from the remote. This cannot be undone."
     }
 
     private var resumeTitle: String { "Resume Pending Transfers?" }
@@ -497,7 +505,7 @@ struct RemoRootView: View {
         case .forward: model.goForward()
         case .goUp: model.goUp()
         case .open: model.openSelected()
-        case .refresh: model.location == nil ? model.loadRemotes() : model.refresh()
+        case .refresh: model.location == nil ? model.reloadRemotes() : model.refresh()
         case .upload: chooseUploadItems()
         case .download: chooseDownloadDestination()
         case .newFolder:
@@ -671,10 +679,12 @@ private struct TransferSidebarRow: View {
         case .queued, .running:
             Button { manager.cancel(transfer) } label: { Image(systemName: "xmark") }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Cancel transfer")
                 .help("Cancel")
         case .failed:
             Button { manager.retry(transfer) } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Retry transfer")
                 .help("Retry")
         default:
             EmptyView()

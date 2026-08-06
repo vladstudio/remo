@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
 struct BrowserTable: NSViewRepresentable {
     let items: [RemoteItem]
     @Binding var selection: Set<RemoteItem.ID>
@@ -25,6 +26,7 @@ struct BrowserTable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let table = DropTableView()
+        table.setAccessibilityLabel("Remote files")
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
         table.allowsEmptySelection = true
@@ -91,6 +93,7 @@ struct BrowserTable: NSViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         var parent: BrowserTable
         var items: [RemoteItem]
@@ -113,14 +116,17 @@ struct BrowserTable: NSViewRepresentable {
 
             switch tableColumn.identifier {
             case .name:
+                cell.textField?.setAccessibilityLabel("Name")
                 cell.textField?.stringValue = item.name
                 cell.imageView?.image = NSImage(systemSymbolName: item.systemImage, accessibilityDescription: nil)
                 cell.imageView?.contentTintColor = item.isDirectory ? .controlAccentColor : .secondaryLabelColor
             case .size:
+                cell.textField?.setAccessibilityLabel("Size")
                 cell.textField?.stringValue = item.isDirectory || item.size < 0
                     ? "—"
                     : ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file)
             case .modified:
+                cell.textField?.setAccessibilityLabel("Modified")
                 cell.textField?.stringValue = item.modTime.map { Self.dateFormatter.string(from: $0) } ?? "—"
             default:
                 break
@@ -304,6 +310,7 @@ private func savedWidth(for key: RemoteSortKey, default value: CGFloat) -> CGFlo
     return stored > 0 ? stored : value
 }
 
+@MainActor
 private final class DropTableView: NSTableView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
@@ -314,7 +321,7 @@ private final class DropTableView: NSTableView {
     }
 }
 
-private final class FilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
+private final class FilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate, @unchecked Sendable {
     let item: RemoteItem
     let location: RemoteLocation
     let transfers: TransferManager
@@ -335,12 +342,21 @@ private final class FilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate
         writePromiseTo url: URL,
         completionHandler: @escaping (Error?) -> Void
     ) {
-        Task { @MainActor in
-            transfers.download(item, from: location, to: url) { error in
+        let completion = SendableCallback(completionHandler)
+        DispatchQueue.main.async {
+            self.transfers.download(self.item, from: self.location, to: url) { error in
                 self.done = true
-                completionHandler(error)
+                completion.value(error)
             }
         }
+    }
+}
+
+private final class SendableCallback: @unchecked Sendable {
+    let value: (Error?) -> Void
+
+    init(_ value: @escaping (Error?) -> Void) {
+        self.value = value
     }
 }
 

@@ -53,15 +53,11 @@ struct RcloneItem: Decodable {
         )
     }
 
-    private static let dateFormatter = ISO8601DateFormatter()
-    private static let fractionalDateFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-
     private static func parseDate(_ value: String) -> Date? {
-        fractionalDateFormatter.date(from: value) ?? dateFormatter.date(from: value)
+        let fractionalFormatter = ISO8601DateFormatter()
+        fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let formatter = ISO8601DateFormatter()
+        return fractionalFormatter.date(from: value) ?? formatter.date(from: value)
     }
 }
 
@@ -181,11 +177,23 @@ struct PlannedTransfer: Identifiable {
     var hasConflict: Bool { destinationExists }
 }
 
-struct TransferStats: Equatable {
+struct TransferStats: Equatable, Sendable {
     let progress: Double?
     let bytes: Int64?
     let speed: Double?      // bytes per second
     let eta: TimeInterval?  // seconds
+}
+
+struct DestructiveOperationSummary: Equatable {
+    let total: Int
+    let directories: Int
+
+    init(items: [RemoteItem]) {
+        total = items.count
+        directories = items.count(where: \.isDirectory)
+    }
+
+    var includesRecursiveDeletion: Bool { directories > 0 }
 }
 
 struct BatchSummary: Identifiable {
